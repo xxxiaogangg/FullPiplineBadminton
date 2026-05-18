@@ -1,0 +1,117 @@
+{
+  "source_video": "tests/fixtures/media/real_rallies/*.mp4",
+  "source_json": "demo_assets/annotations/bwf_asy_hanyue_2025_china_masters.json",
+  "fps": 30.0,
+  "clips": [
+    {
+      "index": 1,
+      "rally_id_start": "evt_def580",
+      "rally_id_end": "evt_ec447c",
+      "start_frame": 17192,
+      "end_frame": 17524,
+      "start_time_s": 573.066667,
+      "end_time_s": 584.133333,
+      "duration_s": 11.066667,
+      "file": "rally_01_evt_def580_to_evt_ec447c.mp4"
+    },
+    {
+      "index": 2,
+      "rally_id_start": "evt_447bbc",
+      "rally_id_end": "evt_e88384",
+      "start_frame": 17962,
+      "end_frame": 18234,
+      "start_time_s": 598.733333,
+      "end_time_s": 607.8,
+      "duration_s": 9.066667,
+      "file": "rally_02_evt_447bbc_to_evt_e88384.mp4"
+    },
+    {
+      "index": 3,
+      "rally_id_start": "evt_4571f1",
+      "rally_id_end": "evt_17a40d",
+      "start_frame": 18756,
+      "end_frame": 19164,
+      "start_time_s": 625.2,
+      "end_time_s": 638.8,
+      "duration_s": 13.6,
+      "file": "rally_03_evt_4571f1_to_evt_17a40d.mp4"
+    },
+    {
+      "index": 4,
+      "rally_id_start": "evt_64f593",
+      "rally_id_end": "evt_f43365",
+      "start_frame": 19972,
+      "end_frame": 20510,
+      "start_time_s": 665.733333,
+      "end_time_s": 683.666667,
+      "duration_s": 17.933333,
+      "file": "rally_04_evt_64f593_to_evt_f43365.mp4"
+    },
+    {
+      "index": 5,
+      "rally_id_start": "evt_e7be19",
+      "rally_id_end": "evt_3d1e3a",
+      "start_frame": 21192,
+      "end_frame": 21251,
+      "start_time_s": 706.4,
+      "end_time_s": 708.366667,
+      "duration_s": 1.966667,
+      "file": "rally_05_evt_e7be19_to_evt_3d1e3a.mp4"
+    },
+    {
+      "index": 6,
+      "rally_id_start": "evt_ebadfb",
+      "rally_id_end": "evt_a4f3f4",
+      "start_frame": 21822,
+      "end_frame": 22230,
+      "start_time_s": 727.4,
+      "end_time_s": 741.0,
+      "duration_s": 13.6,
+      "file": "rally_06_evt_ebadfb_to_evt_a4f3f4.mp4"
+    },
+    {
+      "index": 7,
+      "rally_id_start": "evt_bc4662",
+      "rally_id_end": "evt_cc684a",
+      "start_frame": 23114,
+      "end_frame": 23436,
+      "start_time_s": 770.466667,
+      "end_time_s": 781.2,
+      "duration_s": 10.733333,
+      "file": "rally_07_evt_bc4662_to_evt_cc684a.mp4"
+    },
+    {
+      "index": 8,
+      "rally_id_start": "evt_e67dc6",
+      "rally_id_end": "evt_8821c5",
+      "start_frame": 24104,
+      "end_frame": 24387,
+      "start_time_s": 803.466667,
+      "end_time_s": 812.9,
+      "duration_s": 9.433333,
+      "file": "rally_08_evt_e67dc6_to_evt_8821c5.mp4"
+    },
+    {
+      "index": 9,
+      "rally_id_start": "evt_f36867",
+      "rally_id_end": "evt_427c91",
+      "start_frame": 24907,
+      "end_frame": 25065,
+      "start_time_s": 830.233333,
+      "end_time_s": 835.5,
+      "duration_s": 5.266667,
+      "file": "rally_09_evt_f36867_to_evt_427c91.mp4"
+    },
+    {
+      "index": 10,
+      "rally_id_start": "evt_d6cc10",
+      "rally_id_end": "evt_819cff",
+      "start_frame": 25626,
+      "end_frame": 25886,
+      "start_time_s": 854.2,
+      "end_time_s": 862.866667,
+      "duration_s": 8.666667,
+      "file": "rally_10_evt_d6cc10_to_evt_819cff.mp4"
+    }
+  ]
+}

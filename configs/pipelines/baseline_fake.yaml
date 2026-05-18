@@ -1,0 +1,13 @@
+pipeline:
+  name: baseline_fake
+  mode: fake
+  frame_count: 20
+  fps: 30.0
+  frame_step: 3
+  hit_frames: [6, 14]
+  selected_hit_frames: [6, 14]
+  action_labels:
+    - clear
+    - drop
+    - smash
+    - drive

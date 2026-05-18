@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}New Run{% endblock %}
+{% block content %}
+<section class="section-head">
+  <div>
+    <h1>New Run</h1>
+    <p class="muted">Synchronous fake pipeline launcher.</p>
+  </div>
+</section>
+
+<form class="form" action="/runs" method="post">
+  <label>
+    <span>Video path</span>
+    <input name="video_path" type="text" required placeholder="data/raw/match_001.mp4">
+  </label>
+  <label>
+    <span>Config path</span>
+    <input name="config_path" type="text" placeholder="configs/pipelines/default.yaml">
+  </label>
+  <label>
+    <span>Runs dir</span>
+    <input name="runs_dir" type="text" value="{{ runs_dir }}">
+  </label>
+  <button class="button" type="submit">Run</button>
+</form>
+{% endblock %}
+

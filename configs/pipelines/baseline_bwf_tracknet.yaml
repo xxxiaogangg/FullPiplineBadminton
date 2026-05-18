@@ -1,0 +1,15 @@
+pipeline:
+  name: baseline_bwf_tracknet
+  mode: bwf_annotation
+  rally_limit: 3
+  include_serves: true
+  shot_window_before_frames: 12
+  shot_window_after_frames: 12
+  shuttle_tracker: tracknet_v2
+  clip_manifest: tests/fixtures/media/real_rallies/metadata.json
+  tracknet_v2:
+    root: ../TrackNetV2
+    checkpoint: ../TrackNetV2/outputs_byself/checkpoints/best_model.pth
+    device: auto
+    threshold: 0.5
+    input_size: [512, 288]

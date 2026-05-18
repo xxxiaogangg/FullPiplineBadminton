@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Runs{% endblock %}
+{% block content %}
+<section class="section-head">
+  <div>
+    <h1>Runs</h1>
+    <p class="muted">{{ runs_dir }}</p>
+  </div>
+  <a class="button" href="/runs/new">Create</a>
+</section>
+
+{% if runs %}
+<table>
+  <thead>
+    <tr>
+      <th>Run</th>
+      <th>Status</th>
+      <th>Manifest</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for run in runs %}
+    <tr>
+      <td><a href="/runs/{{ run.run_id }}?runs_dir={{ runs_dir }}">{{ run.run_id }}</a></td>
+      <td><span class="status">{{ run.status }}</span></td>
+      <td>{{ "present" if run.has_manifest else "missing" }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<div class="empty">No runs found.</div>
+{% endif %}
+{% endblock %}
+

@@ -1,0 +1,7 @@
+pipeline:
+  name: baseline_bwf_annotation
+  mode: bwf_annotation
+  rally_limit: 3
+  include_serves: true
+  shot_window_before_frames: 12
+  shot_window_after_frames: 12

@@ -1,0 +1,48 @@
+{
+  "schema_version": "1.0",
+  "video_info": {
+    "fps": 25.0
+  },
+  "match_info": {
+    "fixture": "synthetic"
+  },
+  "events": [
+    {
+      "type": "SET_START",
+      "frame": 0,
+      "event_id": "evt_match",
+      "details": {}
+    },
+    {
+      "type": "RALLY_START",
+      "frame": 50,
+      "event_id": "evt_start_1",
+      "details": {}
+    },
+    {
+      "type": "SHOT",
+      "frame": 75,
+      "event_id": "evt_hit_1",
+      "details": {}
+    },
+    {
+      "type": "RALLY_END",
+      "frame": 125,
+      "event_id": "evt_end_1",
+      "details": {}
+    },
+    {
+      "type": "RALLY_START",
+      "frame": 200,
+      "event_id": "evt_start_2",
+      "details": {}
+    },
+    {
+      "type": "RALLY_END",
+      "frame": 260,
+      "event_id": "evt_end_2",
+      "details": {}
+    }
+  ],
+  "frame_annotations": []
+}

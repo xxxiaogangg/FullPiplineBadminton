@@ -1,0 +1,30 @@
+{
+  "run_id": "sample_fake_run",
+  "status": "ok",
+  "artifacts": {
+    "frame_observations": {
+      "path": "observations/frame_observations.jsonl",
+      "kind": "jsonl",
+      "records": 20,
+      "status": "ok"
+    },
+    "event_proposals": {
+      "path": "events/event_proposals.jsonl",
+      "kind": "jsonl",
+      "records": 2,
+      "status": "ok"
+    },
+    "shot_records": {
+      "path": "shots/shot_records.jsonl",
+      "kind": "jsonl",
+      "records": 2,
+      "status": "ok"
+    },
+    "action_predictions": {
+      "path": "shots/action_predictions.jsonl",
+      "kind": "jsonl",
+      "records": 2,
+      "status": "ok"
+    }
+  }
+}

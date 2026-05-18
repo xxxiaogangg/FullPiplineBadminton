@@ -1,0 +1,34 @@
+pipeline:
+  name: baseline_bwf_tracknet_pose_action
+  mode: bwf_annotation
+  rally_limit: 3
+  include_serves: true
+  annotation_rally_selector: clip_manifest
+  shot_window_before_frames: 12
+  shot_window_after_frames: 12
+  shuttle_tracker: tracknet_v2
+  pose_estimator: rtmpose_coco17_v1
+  action_recognizer: ctrgcn_coco17_v1
+  clip_manifest: tests/fixtures/media/real_rallies/metadata.json
+  player_role_map:
+    安洗莹: top
+    韩悦: bottom
+  tracknet_v2:
+    root: ../TrackNetV2
+    checkpoint: ../TrackNetV2/outputs_byself/checkpoints/best_model.pth
+    device: auto
+    threshold: 0.5
+    input_size: [512, 288]
+  rtmpose_coco17:
+    det_model: yolox_l_8x8_300e_coco
+    pose2d: rtmpose-l_8xb256-420e_coco-256x192
+    device: auto
+    bbox_thr: 0.3
+    max_instances: 2
+  ctrgcn_coco17:
+    mmaction2_path: ../2DActionRecognition/mmaction2
+    config: ../2DActionRecognition/TrainingFileCOCO17/ctrgcn_exp8_cb_focal/ctrgcn_badminton.py
+    checkpoint: ../2DActionRecognition/TrainingFileCOCO17/ctrgcn_exp8_cb_focal/best_acc_mean1_epoch_70.pth
+    label_map: ../2DActionRecognition/TrainingFileCOCO17/ctrgcn_exp6_group24/label_map_minor_group24.txt
+    device: auto
+    top_k: 5

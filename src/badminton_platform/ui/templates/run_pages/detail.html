@@ -1,0 +1,409 @@
+{% extends "base.html" %}
+{% set ui = run.presentation %}
+{% set p1 = ui.player_cards[0] %}
+{% set p2 = ui.player_cards[1] %}
+{% block title %}{{ ui.session_id }}{% endblock %}
+{% block content %}
+<section class="tactical-shell">
+  <header class="tactical-statusbar">
+    <div class="product-lockup">
+      <div class="product-mark" aria-hidden="true">BD</div>
+      <div>
+        <h1>{{ ui.product.name }}</h1>
+        <p>{{ ui.session_id }} · {{ ui.venue }}</p>
+      </div>
+    </div>
+    <div class="run-meta" aria-label="运行状态">
+      <span class="live-pill"><span aria-hidden="true"></span>{{ ui.runtime.live_label }}</span>
+      <span id="live-clock">{{ ui.runtime.clock_label }}</span>
+      <span>{{ ui.runtime.game_label }}</span>
+    </div>
+  </header>
+
+  <section class="match-strip" aria-label="对阵信息">
+    <article class="player-card player-left" style="--player-color: {{ p1.color }}">
+      <span class="player-swatch" aria-hidden="true"></span>
+      <div>
+        <strong>{{ p1.name }}</strong>
+        <p>{{ p1.number }} · {{ p1.hand }} · {{ p1.event_type }}</p>
+      </div>
+    </article>
+    <div class="scoreboard" aria-label="当前比分">
+      <span>{{ ui.match_score.p1 }}</span>
+      <em>:</em>
+      <span>{{ ui.match_score.p2 }}</span>
+      <p>{{ ui.match_score.games }}</p>
+    </div>
+    <article class="player-card player-right" style="--player-color: {{ p2.color }}">
+      <span class="player-swatch" aria-hidden="true"></span>
+      <div>
+        <strong>{{ p2.name }}</strong>
+        <p>{{ p2.number }} · {{ p2.hand }} · {{ p2.event_type }}</p>
+      </div>
+    </article>
+  </section>
+
+  <div class="analysis-workbench">
+    <div class="main-stack">
+      <section class="stage-panel" aria-label="视频复盘视窗">
+        <div class="stage-toolbar">
+          <div class="segmented-control" role="tablist" aria-label="视频模式">
+            {% for mode in ui.modes %}
+            <button
+              type="button"
+              class="{{ 'is-active' if mode.active else '' }}"
+              data-video-mode="{{ mode.id }}"
+              aria-pressed="{{ 'true' if mode.active else 'false' }}"
+            >{{ mode.label }}</button>
+            {% endfor %}
+          </div>
+          <div class="stage-actions">
+            <div class="camera-meta">{{ ui.video_meta.camera }} · {{ ui.video_meta.resolution }}</div>
+            <div class="settings-control">
+              <button
+                type="button"
+                class="settings-button"
+                id="settings-toggle"
+                aria-expanded="false"
+                aria-controls="settings-popover"
+              >设置</button>
+              <div class="settings-popover" id="settings-popover" hidden>
+                <div class="settings-status-grid" aria-label="感知状态">
+                  <div>
+                    <span>场地来源</span>
+                    <strong>{{ ui.stability.court_source }}</strong>
+                    <em>{{ ui.stability.court_status }}</em>
+                  </div>
+                  <div>
+                    <span>轨迹</span>
+                    <strong>{{ ui.stability.shuttle_signal }}</strong>
+                    <em>shuttle</em>
+                  </div>
+                  <div>
+                    <span>骨架</span>
+                    <strong>{{ ui.stability.pose_signal }}</strong>
+                    <em>pose</em>
+                  </div>
+                  <div>
+                    <span>击球候选</span>
+                    <strong>{{ ui.stability.hit_candidate_count }}</strong>
+                    <em>hit_candidate</em>
+                  </div>
+                </div>
+                <div class="settings-layer-grid" aria-label="算法图层控制">
+                  {% for layer in ui.layers %}
+                  <button
+                    type="button"
+                    class="layer-button {{ 'is-on' if layer.enabled else 'is-off' }}"
+                    data-layer-toggle="{{ layer.id }}"
+                    aria-pressed="{{ 'true' if layer.enabled else 'false' }}"
+                    {% if layer.disabled %}disabled{% endif %}
+                  >
+                    <span class="layer-icon">{{ layer.icon }}</span>
+                    <span class="layer-label">{{ layer.label }}</span>
+                    <span class="layer-state">{{ layer.state }}</span>
+                  </button>
+                  {% endfor %}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {% if run.video.has_video %}
+        <div
+          class="video-shell tactical-video mode-compare"
+          data-fps="{{ run.video.fps | default('', true) }}"
+          data-video-width="{{ run.video.width | default('', true) }}"
+          data-video-height="{{ run.video.height | default('', true) }}"
+          data-video-duration="{{ ui.video_meta.duration_s }}"
+          data-shuttle-observation-tolerance-frames="{{ run.shuttle_observation_tolerance_frames }}"
+          data-replay-mode="{{ 'true' if ui.replay.enabled else 'false' }}"
+          data-overlay-endpoint="{% if not ui.replay.enabled %}/runs/{{ run.run_id }}/overlay-data?runs_dir={{ runs_dir | urlencode }}{% endif %}"
+          data-overlay-window-before-frames="60"
+          data-overlay-window-after-frames="60"
+          data-shuttle-trail-window-frames="18"
+          data-playback-segments='{{ ui.video_meta.playback_segments | tojson }}'
+          data-top-color="{{ p1.color }}"
+          data-bottom-color="{{ p2.color }}"
+        >
+          <div class="video-compare-grid">
+            <div class="video-pane raw-pane">
+              <div class="pane-label">
+                <span>RAW</span>
+                <small>原画</small>
+              </div>
+              <video
+                id="raw-video"
+                muted
+                playsinline
+                preload="metadata"
+                src="/runs/{{ run.run_id }}/video?{% if ui.replay.enabled %}variant={{ ui.replay.raw_variant }}&v={{ ui.replay.cache_token | urlencode }}&{% endif %}runs_dir={{ runs_dir | urlencode }}"
+              ></video>
+              <span class="floating-badge">RAW</span>
+            </div>
+            <div class="video-pane ai-pane">
+              <div class="pane-label">
+                <span>AI · {{ ui.layer_count }} LAYERS</span>
+                <small>算法叠加</small>
+              </div>
+              <video
+                id="ai-video"
+                controls
+                playsinline
+                preload="metadata"
+                src="/runs/{{ run.run_id }}/video?{% if ui.replay.enabled %}variant={{ ui.replay.ai_variant }}&v={{ ui.replay.cache_token | urlencode }}&{% endif %}runs_dir={{ runs_dir | urlencode }}"
+              ></video>
+              <canvas id="shuttle-overlay" aria-hidden="true"></canvas>
+              <span class="floating-badge ai-badge">AI · {{ ui.layer_count }} LAYERS</span>
+              <span class="metric-chip metric-speed" id="metric-speed">--</span>
+              <span class="metric-chip metric-confidence" id="metric-confidence">置信度 --</span>
+            </div>
+          </div>
+
+          <div class="transport-bar" aria-label="走带控制">
+            <button type="button" class="transport-button" id="play-toggle" aria-label="播放">▶</button>
+            <span class="timecode" id="current-timecode">00:00</span>
+            <div class="timeline-track" id="timeline-track">
+              <span class="timeline-fill" id="timeline-fill"></span>
+              {% for marker in ui.timeline_markers %}
+              <button
+                type="button"
+                class="timeline-marker"
+                style="left: {{ marker.position }}%; --marker-color: {{ marker.color }}"
+                data-shot-id="{{ marker.shot_id }}"
+                data-seek-time="{{ marker.time_s }}"
+                data-hit-frame="{{ marker.frame }}"
+                title="{{ marker.player_id }} {{ marker.label }} {{ marker.timecode }}"
+              ></button>
+              {% endfor %}
+              {% for marker in ui.hit_candidate_markers %}
+              <button
+                type="button"
+                class="timeline-marker candidate-marker"
+                style="left: {{ marker.position }}%; --marker-color: {{ marker.color }}"
+                data-event-id="{{ marker.event_id }}"
+                data-seek-time="{{ marker.time_s }}"
+                data-hit-frame="{{ marker.frame }}"
+                title="hit_candidate {{ marker.timecode }}"
+              ></button>
+              {% endfor %}
+            </div>
+            <span class="timecode" id="total-timecode">{{ ui.video_meta.duration_label }}</span>
+            <button type="button" class="speed-button" id="speed-toggle">1.0x</button>
+          </div>
+        </div>
+        {% else %}
+        <div class="empty stage-empty">{{ run.video.error }}</div>
+        {% endif %}
+      </section>
+    </div>
+
+    <aside class="shot-feed" aria-label="击球流">
+      <div class="panel-head">
+        <h2>击球流</h2>
+        <div class="panel-head-actions">
+          {% if ui.action_warning.active %}
+          <span class="status-pill is-warning">{{ ui.action_warning.label }}</span>
+          {% endif %}
+          <span>{{ ui.shot_feed | length }} SHOTS</span>
+        </div>
+      </div>
+      {% if ui.action_warning.active %}
+      <div class="panel-warning">{{ ui.action_warning.detail }}</div>
+      {% endif %}
+      <div class="empty shot-empty" data-shot-empty>{{ "等待击球事件。" if ui.shot_feed else "暂无击球记录。" }}</div>
+      <div class="shot-history">
+        {% for shot in ui.shot_feed %}
+        <article
+          class="shot-card shot-row"
+          style="--player-color: {{ shot.color }}; opacity: {{ shot.opacity }}"
+          hidden
+          aria-hidden="true"
+          data-shot-id="{{ shot.shot_id }}"
+          data-hit-frame="{{ shot.hit_frame if shot.hit_frame is not none else '' }}"
+          data-seek-time="{{ shot.seek_time_s if shot.seek_time_s is not none else '' }}"
+          data-hitter-role="{{ shot.role }}"
+          data-shot-speed="{{ shot.speed }}"
+          data-shot-confidence="{{ shot.confidence }}"
+        >
+          <div class="shot-card-head">
+            <span>{{ shot.player_id }}</span>
+            <div class="shot-title-stack">
+              <strong>{{ shot.technique }}</strong>
+              <div class="shot-action-tags">
+                <em class="action-tag algo">算法 {{ shot.algorithm_technique }}</em>
+                {% if shot.gold_action %}
+                <em class="action-tag gold">标注 {{ shot.gold_action }}</em>
+                {% endif %}
+              </div>
+            </div>
+            <em>{{ shot.timecode }}</em>
+          </div>
+          <p class="shot-summary">{{ shot.speed }} · {{ shot.angle }} · {{ shot.result }}</p>
+          <dl class="shot-metrics">
+            <div><dt>速度</dt><dd>{{ shot.speed }}</dd></div>
+            <div><dt>角度</dt><dd>{{ shot.angle }}</dd></div>
+            <div><dt>高度</dt><dd>{{ shot.height }}</dd></div>
+            <div><dt>落点</dt><dd>{{ shot.landing }}</dd></div>
+            <div><dt>结果</dt><dd>{{ shot.result }}</dd></div>
+            <div><dt>置信度</dt><dd>{{ shot.confidence }}</dd></div>
+          </dl>
+        </article>
+        {% endfor %}
+      </div>
+    </aside>
+  </div>
+
+  <section class="data-band" aria-label="技战术数据带">
+    <article class="analysis-panel landing-panel">
+      <div class="panel-head">
+        <h2>落点热区</h2>
+        <div class="pill-toggle" aria-label="球员切换">
+          <span style="--player-color: {{ p1.color }}">P1</span>
+          <span style="--player-color: {{ p2.color }}">P2</span>
+        </div>
+      </div>
+      <p class="panel-note">{{ ui.heatmap.source_label }}</p>
+      <div class="court-map">
+        <span class="court-net" aria-hidden="true"></span>
+        <span class="court-center" aria-hidden="true"></span>
+        {% for point in ui.heatmap.points %}
+        <span
+          class="heat-point"
+          style="left: {{ point.x }}%; top: {{ point.y }}%; --point-size: {{ point.size }}px; --point-color: {{ point.color }}"
+          data-landing-point
+          data-shot-id="{{ point.shot_id }}"
+          data-hit-frame="{{ point.frame if point.frame is not none else '' }}"
+          data-seek-time="{{ point.time_s if point.time_s is not none else '' }}"
+          title="{{ point.title | default(point.shot_id, true) }}"
+        ></span>
+        {% endfor %}
+      </div>
+      <div class="panel-foot">
+        <span>总击球 {{ ui.heatmap.total_hits }}</span>
+        <span>已定位 {{ ui.heatmap.plotted_hits }}</span>
+        <span>未映射 {{ ui.heatmap.missing_hits }}</span>
+      </div>
+    </article>
+
+    <article class="analysis-panel player-heatmap-panel">
+      <div class="panel-head">
+        <h2>运动员热力</h2>
+        <span>LIVE CENTER</span>
+      </div>
+      <div class="court-map player-court-map">
+        <span class="court-net" aria-hidden="true"></span>
+        <span class="court-center" aria-hidden="true"></span>
+        {% for player in ui.player_heatmap.players %}
+          {% for point in player.points %}
+          <span
+            class="player-heat-point"
+            style="left: {{ point.x }}%; top: {{ point.y }}%; --player-color: {{ player.color }}; --heat-size: {{ point.size }}px; --heat-opacity: {{ point.opacity }}"
+            aria-hidden="true"
+          ></span>
+          {% endfor %}
+          {% if player.timeline %}
+          <span
+            class="player-center-point"
+            style="--player-color: {{ player.color }}"
+            data-player-center="{{ player.role }}"
+            data-timeline='{{ player.timeline | tojson }}'
+            title="{{ player.player_id }}"
+          >
+            <span>{{ player.player_id }}</span>
+          </span>
+          {% endif %}
+        {% endfor %}
+        {% if not ui.player_heatmap.has_points %}
+        <div class="heatmap-empty">暂无运动员轨迹</div>
+        {% endif %}
+      </div>
+      <div class="panel-foot">
+        {% for player in ui.player_heatmap.players %}
+        <span style="--player-color: {{ player.color }}">{{ player.player_id }} {{ player.timeline | length }}</span>
+        {% endfor %}
+      </div>
+    </article>
+
+    <article class="analysis-panel tech-panel">
+      <div class="panel-head">
+        <h2>技术分布</h2>
+        {% if ui.action_warning.active %}
+        <span class="status-pill is-warning">{{ ui.action_warning.label }}</span>
+        {% else %}
+        <span>TOP ACTION</span>
+        {% endif %}
+      </div>
+      {% if ui.action_warning.active %}
+      <div class="panel-warning">{{ ui.action_warning.detail }}</div>
+      {% endif %}
+      <div class="tech-bars">
+        {% for row in ui.tech_distribution %}
+        <div class="tech-row" style="--bar-color: {{ row.color }}; --bar-width: {{ row.width }}%; --bar-opacity: {{ row.opacity }}">
+          <div>
+            <strong>{{ row.label }}</strong>
+            <span>{{ row.count }} / {{ row.percent }}%</span>
+          </div>
+          <span class="tech-track"><span></span></span>
+        </div>
+        {% endfor %}
+      </div>
+    </article>
+
+    <article class="analysis-panel rally-panel">
+      <div class="panel-head">
+        <h2>回合时间轴</h2>
+        <span>{{ ui.video_meta.duration_label }}</span>
+      </div>
+      <div class="fishbone">
+        <span class="fishbone-line" aria-hidden="true"></span>
+        {% for marker in ui.timeline_markers %}
+        <span
+          class="fish-marker {{ 'is-p1' if marker.role == 'top' else 'is-p2' }}"
+          style="left: {{ marker.position }}%; --marker-color: {{ marker.color }}"
+          data-shot-id="{{ marker.shot_id }}"
+          data-hit-frame="{{ marker.frame if marker.frame is not none else '' }}"
+          data-seek-time="{{ marker.time_s }}"
+          title="{{ marker.player_id }} {{ marker.label }}"
+        ></span>
+        {% endfor %}
+      </div>
+      <div class="kpi-grid">
+        {% for card in ui.kpi_cards %}
+        <div class="kpi-card" style="--kpi-color: {{ card.color }}">
+          <span>{{ card.label }}</span>
+          <strong>{{ card.value }}</strong>
+          <em>{{ card.note }}</em>
+        </div>
+        {% endfor %}
+      </div>
+    </article>
+  </section>
+
+  <details class="diagnostics">
+    <summary>诊断信息</summary>
+    <div class="diagnostics-grid">
+      <a class="button secondary" href="/runs/{{ run.run_id }}/status?runs_dir={{ runs_dir }}">Status JSON</a>
+      {% if run.warnings %}
+      <ul class="warning-list">
+        {% for warning in run.warnings %}
+        <li>{{ warning }}</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      <dl class="summary">
+        <dt>QA</dt>
+        <dd>{{ run.quality_summary.status }}</dd>
+        {% for key, value in run.quality_summary.metrics.items() %}
+        <dt>{{ key }}</dt>
+        <dd>{{ value }}</dd>
+        {% endfor %}
+      </dl>
+    </div>
+  </details>
+</section>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', path='js/run_detail.js') }}"></script>
+{% endblock %}

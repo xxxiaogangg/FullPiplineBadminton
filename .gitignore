@@ -1,0 +1,47 @@
+# Local planning/process documents
+PROJECT_DIRECTOR.md
+PROJECT_DISCOVERY_SUMMARY.md
+docs/DEVELOPMENT_PLAN.md
+docs/*.md
+notes/
+planning/
+*.local.md
+*_NOTES.md
+*_SUMMARY.md
+*_PLAN.md
+
+# Python/cache artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Local environments and secrets
+.env
+.env.*
+.venv/
+venv/
+
+# Runtime outputs and local datasets
+/outputs/
+/output/
+/results/
+/runs/
+/logs/
+/data/
+/videos/
+/weights/
+/checkpoints/
+
+# Large model/video artifacts
+*.pt
+*.pth
+*.onnx
+*.engine
+*.trt
+*.mp4
+*.avi
+*.mov
+*.mkv

@@ -1,0 +1,149 @@
+{
+  "schema_version": "1.0",
+  "video_info": {
+    "fps": 25.0,
+    "total_frames": 500,
+    "resolution": [1280, 720]
+  },
+  "match_info": {
+    "fixture": "synthetic_shots"
+  },
+  "events": [
+    {
+      "type": "RALLY_START",
+      "frame": 50,
+      "event_id": "evt_start_1",
+      "details": {
+        "serving_player": "An",
+        "major": "serve",
+        "minor": "short_serve",
+        "hand": "right"
+      }
+    },
+    {
+      "type": "SHOT",
+      "frame": 75,
+      "event_id": "evt_shot_1",
+      "details": {
+        "player": "Han",
+        "major": "net",
+        "minor": "net_shot",
+        "hand": "right"
+      }
+    },
+    {
+      "type": "SHOT",
+      "frame": 105,
+      "event_id": "evt_shot_2",
+      "details": {
+        "player": "An",
+        "major": "attack",
+        "minor": "smash",
+        "hand": "left"
+      }
+    },
+    {
+      "type": "RALLY_END",
+      "frame": 125,
+      "event_id": "evt_end_1",
+      "details": {
+        "winner": "An",
+        "reason": "winner"
+      }
+    },
+    {
+      "type": "RALLY_START",
+      "frame": 200,
+      "event_id": "evt_start_2",
+      "details": {
+        "serving_player": "Han",
+        "major": "serve",
+        "minor": "long_serve",
+        "hand": "right"
+      }
+    },
+    {
+      "type": "SHOT",
+      "frame": 225,
+      "event_id": "evt_shot_3",
+      "details": {
+        "player": "An",
+        "major": "clear",
+        "minor": "high_clear",
+        "hand": "left"
+      }
+    },
+    {
+      "type": "RALLY_END",
+      "frame": 260,
+      "event_id": "evt_end_2",
+      "details": {
+        "winner": "Han",
+        "reason": "forced_error"
+      }
+    },
+    {
+      "type": "RALLY_START",
+      "frame": 300,
+      "event_id": "evt_start_3",
+      "details": {
+        "serving_player": "An",
+        "major": "serve",
+        "minor": "short_serve",
+        "hand": "right"
+      }
+    },
+    {
+      "type": "SHOT",
+      "frame": 320,
+      "event_id": "evt_shot_4",
+      "details": {
+        "player": "Han",
+        "major": "drive",
+        "minor": "flat_drive",
+        "hand": "right"
+      }
+    },
+    {
+      "type": "RALLY_END",
+      "frame": 350,
+      "event_id": "evt_end_3",
+      "details": {
+        "winner": "Han",
+        "reason": "winner"
+      }
+    },
+    {
+      "type": "RALLY_START",
+      "frame": 400,
+      "event_id": "evt_start_4",
+      "details": {
+        "serving_player": "Han",
+        "major": "serve",
+        "minor": "flick_serve",
+        "hand": "right"
+      }
+    },
+    {
+      "type": "SHOT",
+      "frame": 420,
+      "event_id": "evt_shot_5",
+      "details": {
+        "player": "An",
+        "major": "drop",
+        "minor": "slice_drop",
+        "hand": "left"
+      }
+    },
+    {
+      "type": "RALLY_END",
+      "frame": 450,
+      "event_id": "evt_end_4",
+      "details": {
+        "winner": "An",
+        "reason": "winner"
+      }
+    }
+  ],
+  "frame_annotations": []
+}
