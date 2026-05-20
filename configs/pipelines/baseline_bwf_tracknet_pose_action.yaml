@@ -14,8 +14,8 @@ pipeline:
     安洗莹: top
     韩悦: bottom
   tracknet_v2:
-    root: ../TrackNetV2
-    checkpoint: ../TrackNetV2/outputs_byself/checkpoints/best_model.pth
+    root: third_party/tracknet_v2
+    checkpoint: models/tracknet_v2/best_model.pth
     device: auto
     threshold: 0.5
     input_size: [512, 288]
@@ -26,9 +26,9 @@ pipeline:
     bbox_thr: 0.3
     max_instances: 2
   ctrgcn_coco17:
-    mmaction2_path: ../2DActionRecognition/mmaction2
-    config: ../2DActionRecognition/TrainingFileCOCO17/ctrgcn_exp8_cb_focal/ctrgcn_badminton.py
-    checkpoint: ../2DActionRecognition/TrainingFileCOCO17/ctrgcn_exp8_cb_focal/best_acc_mean1_epoch_70.pth
-    label_map: ../2DActionRecognition/TrainingFileCOCO17/ctrgcn_exp6_group24/label_map_minor_group24.txt
+    mmaction2_path: third_party/mmaction2
+    config: configs/action/ctrgcn_coco17/ctrgcn_badminton.py
+    checkpoint: models/ctrgcn_coco17/ctrgcn_exp8_cb_focal/best_acc_mean1_epoch_70.pth
+    label_map: configs/action/ctrgcn_coco17/label_map_minor_group24.txt
     device: auto
     top_k: 5

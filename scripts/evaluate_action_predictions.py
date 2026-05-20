@@ -37,16 +37,41 @@ def evaluate_action_predictions(
     annotation_json: Path | None = None,
     label_remap: Path | None = None,
     top_confusions: int = 10,
+    actions_jsonl: Path | None = None,
 ) -> dict[str, Any]:
-    if top_confusions <= 0:
-        raise ValueError("top_confusions must be positive")
     shots = _read_jsonl(run_dir / "shots" / "shot_records.jsonl")
-    actions = _read_jsonl(run_dir / "shots" / "action_predictions.jsonl")
+    actions = _read_jsonl(actions_jsonl or run_dir / "shots" / "action_predictions.jsonl")
     video_manifest = _read_json(run_dir / "video_manifest.json")
     annotation_path = annotation_json or _annotation_path_from_manifest(video_manifest)
     annotation = _read_json(annotation_path)
+    report = evaluate_action_rows(
+        shots,
+        actions,
+        annotation,
+        run_dir=run_dir,
+        annotation_path=annotation_path,
+        label_remap=label_remap,
+        top_confusions=top_confusions,
+    )
+    if actions_jsonl is not None:
+        report["actions_jsonl"] = str(actions_jsonl)
+    return report
+
+
+def evaluate_action_rows(
+    shots: list[dict[str, Any]],
+    actions: list[dict[str, Any]],
+    annotation: dict[str, Any],
+    *,
+    run_dir: Path | None = None,
+    annotation_path: Path | None = None,
+    label_remap: Path | dict[str, str] | None = None,
+    top_confusions: int = 10,
+) -> dict[str, Any]:
+    if top_confusions <= 0:
+        raise ValueError("top_confusions must be positive")
     annotation_events = _annotation_events_by_id(annotation)
-    remap = _read_label_remap(label_remap)
+    remap = _coerce_label_remap(label_remap)
     actions_by_shot = {str(action.get("shot_id")): action for action in actions if action.get("shot_id") is not None}
 
     evaluated: list[dict[str, Any]] = []
@@ -83,22 +108,30 @@ def evaluate_action_predictions(
                 "top1_raw": top_k[0]["raw_label"],
                 "top1_confidence": top_k[0]["confidence"],
                 "top5": [candidate["label"] for candidate in top_k[:5]],
+                "top5_raw": [candidate["raw_label"] for candidate in top_k[:5]],
             }
         )
 
     top1_hits = sum(1 for row in evaluated if row["top1"] == row["gold"])
     top5_hits = sum(1 for row in evaluated if row["gold"] in row["top5"])
+    gold_distribution = Counter(row["gold"] for row in evaluated)
     top1_distribution = Counter(row["top1"] for row in evaluated)
-    confusion = Counter((row["gold"], row["top1"]) for row in evaluated if row["gold"] != row["top1"])
+    top5_distribution = Counter(
+        label
+        for row in evaluated
+        for label in dict.fromkeys(row["top5"])
+    )
+    confusion_all = Counter((row["gold"], row["top1"]) for row in evaluated)
+    confusion_errors = Counter((row["gold"], row["top1"]) for row in evaluated if row["gold"] != row["top1"])
     dominant = top1_distribution.most_common(1)[0] if top1_distribution else (None, 0)
     confidences = [float(row["top1_confidence"]) for row in evaluated]
     evaluated_count = len(evaluated)
     top1_accuracy_on_evaluated = top1_hits / evaluated_count if evaluated_count else None
     top5_accuracy_on_evaluated = top5_hits / evaluated_count if evaluated_count else None
     return {
-        "run_dir": str(run_dir),
-        "annotation_json": str(annotation_path),
-        "label_remap": str(label_remap) if label_remap and label_remap.exists() else None,
+        "run_dir": str(run_dir) if run_dir is not None else None,
+        "annotation_json": str(annotation_path) if annotation_path is not None else None,
+        "label_remap": _label_remap_description(label_remap),
         "shot_count": len(shots),
         "gold_count": gold_count,
         "action_count": len(actions),
@@ -111,14 +144,18 @@ def evaluate_action_predictions(
         "top5_accuracy": top5_hits / gold_count if gold_count else None,
         "top1_accuracy_on_evaluated": top1_accuracy_on_evaluated,
         "top5_accuracy_on_evaluated": top5_accuracy_on_evaluated,
+        "gold_label_distribution": dict(sorted(gold_distribution.items())),
         "top1_label_distribution": dict(sorted(top1_distribution.items())),
+        "top5_label_distribution": dict(sorted(top5_distribution.items())),
         "top1_dominant_label": dominant[0],
         "top1_collapse_ratio": dominant[1] / evaluated_count if evaluated_count else 0.0,
         "mean_top1_confidence": float(statistics.mean(confidences)) if confidences else None,
+        "confusion_matrix": _confusion_matrix(confusion_all),
         "confusion_top_pairs": [
             {"gold": gold, "pred": pred, "count": count}
-            for (gold, pred), count in confusion.most_common(top_confusions)
+            for (gold, pred), count in confusion_errors.most_common(top_confusions)
         ],
+        "per_shot": evaluated,
     }
 
 
@@ -146,7 +183,7 @@ def _source_event_id(shot: dict[str, Any]) -> str | None:
 
 
 def _top_k(action: dict[str, Any], remap: dict[str, str]) -> list[dict[str, Any]]:
-    candidates = action.get("top_k")
+    candidates = action.get("top_k", action.get("topk"))
     if not isinstance(candidates, list):
         return []
     top_k = []
@@ -160,7 +197,7 @@ def _top_k(action: dict[str, Any], remap: dict[str, str]) -> list[dict[str, Any]
             {
                 "raw_label": raw_label,
                 "label": _remap_label(raw_label, remap),
-                "confidence": _float_or_zero(candidate.get("confidence")),
+                "confidence": _float_or_zero(candidate.get("confidence", candidate.get("score"))),
             }
         )
     return top_k
@@ -179,12 +216,30 @@ def _read_label_remap(path: Path | None) -> dict[str, str]:
     return {str(key): str(value) for key, value in data.items()}
 
 
+def _coerce_label_remap(value: Path | dict[str, str] | None) -> dict[str, str]:
+    if isinstance(value, dict):
+        return {str(key): str(item) for key, item in value.items()}
+    return _read_label_remap(value)
+
+
+def _label_remap_description(value: Path | dict[str, str] | None) -> str | None:
+    if isinstance(value, Path):
+        return str(value) if value.exists() else None
+    if isinstance(value, dict):
+        return "in_memory"
+    return None
+
+
+def _confusion_matrix(confusion: Counter[tuple[str, str]]) -> dict[str, dict[str, int]]:
+    matrix: dict[str, dict[str, int]] = {}
+    for (gold, pred), count in sorted(confusion.items()):
+        matrix.setdefault(gold, {})[pred] = count
+    return matrix
+
+
 def _default_group24_remap_path() -> Path:
     root = Path(__file__).resolve().parents[1]
-    local = root / "configs" / "action" / "ctrgcn_coco17" / "minor_label_remap_group24.json"
-    if local.exists():
-        return local.resolve()
-    return (root / "../2DActionRecognition/TrainingFileCOCO17/ctrgcn_exp6_group24/minor_label_remap_group24.json").resolve()
+    return (root / "configs" / "action" / "ctrgcn_coco17" / "minor_label_remap_group24.json").resolve()
 
 
 def _annotation_path_from_manifest(video_manifest: dict[str, Any]) -> Path:

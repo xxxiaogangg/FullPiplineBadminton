@@ -20,12 +20,14 @@ def test_pose_smoother_interpolates_short_role_gap_and_preserves_raw():
 
     assert result.summary["pose_temporal_smoother"] == "pose_temporal_ema_v0"
     assert result.summary["pose_interpolated_instances"] == 1
+    assert result.summary["pose_selected_instances"] == 2
     assert result.summary["pose_smoothed_observations"] == 3
     assert "pose_coco17_raw" in result.observations[0].features
     assert result.observations[0].features["pose_coco17_raw"]["instances"][0]["keypoints"][0] == [0.0, 1.0]
     assert "pose_coco17_raw" in result.observations[2].features
 
-    frame_one_pose = result.observations[1].features["pose_coco17"]
+    assert result.observations[1].features["pose_coco17"]["instances"] == []
+    frame_one_pose = result.observations[1].features["pose_coco17_smoothed"]
     frame_one_instance = frame_one_pose["instances"][0]
     assert frame_one_instance["role"] == "top"
     assert frame_one_instance["interpolated"] is True
@@ -44,9 +46,11 @@ def test_pose_smoother_applies_ema_to_same_role_sequence():
 
     first = result.observations[0].features["pose_coco17"]["instances"][0]
     second = result.observations[1].features["pose_coco17"]["instances"][0]
+    second_smoothed = result.observations[1].features["pose_coco17_smoothed"]["instances"][0]
     assert first["keypoints"][0] == pytest.approx([0.0, 1.0])
-    assert second["keypoints"][0] == pytest.approx([5.0, 6.0])
-    assert second["temporal_smoothing"]["source"] == "pose_temporal_ema_v0"
+    assert second["keypoints"][0] == pytest.approx([10.0, 11.0])
+    assert second_smoothed["keypoints"][0] == pytest.approx([5.0, 6.0])
+    assert second_smoothed["temporal_smoothing"]["source"] == "pose_temporal_ema_v0"
 
 
 def test_pose_smoother_resets_segment_on_large_spatial_jump():
@@ -108,7 +112,8 @@ def test_pose_smoother_skips_low_role_confidence_instances():
         {"alpha": 1.0, "max_gap_frames": 3, "min_role_confidence": 0.25},
     )
 
-    assert result.observations[1].features["pose_coco17"]["instances"][0]["keypoints"][0] == [400.0, 401.0]
+    assert result.observations[1].features["pose_coco17"]["instances"] == []
+    assert result.observations[1].features["pose_coco17_smoothed"]["instances"] == []
     assert "pose_coco17_raw" in result.observations[1].features
     assert result.summary["pose_low_role_confidence_skipped"] == 1
     assert result.summary["pose_interpolated_instances"] == 0
@@ -131,7 +136,8 @@ def test_pose_smoother_rejects_off_court_judge_candidate_and_interpolates_gap():
         },
     )
 
-    frame_one_instance = result.observations[1].features["pose_coco17"]["instances"][0]
+    assert result.observations[1].features["pose_coco17"]["instances"] == []
+    frame_one_instance = result.observations[1].features["pose_coco17_smoothed"]["instances"][0]
     assert frame_one_instance["interpolated"] is True
     assert frame_one_instance["court_filter_status"] == "interpolated"
     assert frame_one_instance["keypoints"][0] == pytest.approx([205.0, 206.0])
@@ -236,6 +242,40 @@ def test_pose_smoother_keeps_confidence_selection_when_court_is_missing():
     assert selected["court_filter_status"] == "missing_court"
 
 
+def test_pose_smoother_selects_distinct_top_bottom_from_shared_candidates():
+    shared = _pose_instance_bbox("candidate", [200.0, 260.0, 260.0, 340.0], confidence=0.99)
+    shared["candidate_id"] = "shared"
+    top_player = _pose_instance_bbox("top", [210.0, 140.0, 270.0, 220.0], confidence=0.75)
+    top_player["candidate_id"] = "top_player"
+    bottom_player = _pose_instance_bbox("bottom", [230.0, 520.0, 290.0, 640.0], confidence=0.74)
+    bottom_player["candidate_id"] = "bottom_player"
+
+    result = run_pose_temporal_smoother(
+        [_pose_observation_with_instances(0, [shared, top_player, bottom_player], court=_court())],
+        {"alpha": 1.0, "court_filter_enabled": True, "court_margin_ratio": 0.02},
+    )
+
+    selected = result.observations[0].features["pose_coco17"]["instances"]
+    assert [instance["role"] for instance in selected] == ["top", "bottom"]
+    candidate_ids = [instance["candidate_id"] for instance in selected]
+    assert len(candidate_ids) == len(set(candidate_ids))
+
+
+def test_pose_smoother_outputs_raw_selected_and_smoothed_layers():
+    observations = [
+        _pose_observation(0, "top", x=0.0, extra_instances=[_pose_instance("bottom", x=500.0)]),
+        _pose_observation(1, "top", x=10.0, extra_instances=[_pose_instance("bottom", x=510.0)]),
+    ]
+
+    result = run_pose_temporal_smoother(observations, {"alpha": 0.5, "max_gap_frames": 3})
+
+    frame_one = result.observations[1].features
+    assert len(frame_one["pose_coco17_raw"]["instances"]) == 2
+    assert frame_one["pose_coco17"]["instances"][0]["keypoints"][0] == [10.0, 11.0]
+    assert frame_one["pose_coco17_smoothed"]["instances"][0]["keypoints"][0] == pytest.approx([5.0, 6.0])
+    assert frame_one["pose_coco17_smoothed"]["instances"][1]["keypoints"][0] == pytest.approx([505.0, 506.0])
+
+
 def test_pose_smoother_output_conforms_to_frame_observation_contract():
     result = run_pose_temporal_smoother(
         [_pose_observation(0, "bottom", x=20.0)],
@@ -246,6 +286,7 @@ def test_pose_smoother_output_conforms_to_frame_observation_contract():
     validated = FrameObservation.model_validate(dumped)
     assert validated.features["pose_coco17"]["instances"][0]["role"] == "bottom"
     assert validated.features["pose_coco17_raw"]["instances"][0]["keypoints"][0] == [20.0, 21.0]
+    assert validated.features["pose_coco17_smoothed"]["instances"][0]["role"] == "bottom"
 
 
 def _empty_observation(frame_index: int) -> FrameObservation:

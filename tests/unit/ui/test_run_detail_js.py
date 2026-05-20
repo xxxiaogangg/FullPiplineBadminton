@@ -410,3 +410,208 @@ assert.strictEqual(aiVideo.playCalls, playCallsAfterEndedEvent + 1);
     )
 
     assert result.returncode == 0, result.stderr
+
+
+def test_shuttle_trail_does_not_connect_different_trajectory_segments() -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    script_path = repo_root / "src" / "badminton_platform" / "ui" / "static" / "js" / "run_detail.js"
+    node_source = f"""
+const assert = require("assert");
+const fs = require("fs");
+const vm = require("vm");
+
+class FakeElement {{
+  constructor(attrs = {{}}) {{
+    this.attrs = {{ ...attrs }};
+    this.classList = {{ add() {{}}, remove() {{}}, toggle() {{}} }};
+    this.hidden = false;
+    this.style = {{}};
+    this.textContent = "";
+  }}
+  addEventListener() {{}}
+  getAttribute(name) {{
+    return this.attrs[name] ?? null;
+  }}
+  setAttribute(name, value) {{
+    this.attrs[name] = String(value);
+  }}
+  querySelector() {{
+    return null;
+  }}
+}}
+
+const videoShell = new FakeElement({{
+  "data-fps": "25",
+  "data-video-duration": "2",
+  "data-shuttle-observation-tolerance-frames": "1",
+  "data-overlay-window-before-frames": "60",
+  "data-overlay-window-after-frames": "60",
+  "data-shuttle-trail-window-frames": "18",
+  "data-replay-mode": "true",
+  "data-playback-segments": "[]",
+}});
+
+const document = {{
+  addEventListener() {{}},
+  getElementById() {{
+    return null;
+  }},
+  querySelector(selector) {{
+    return selector === ".video-shell" ? videoShell : null;
+  }},
+  querySelectorAll() {{
+    return [];
+  }},
+}};
+
+const context = {{
+  assert,
+  document,
+  window: {{ addEventListener() {{}}, devicePixelRatio: 1, location: {{ href: "http://test.local/" }} }},
+  setInterval() {{}},
+  console,
+  URL,
+}};
+
+const drawContext = {{
+  lines: [],
+  current: null,
+  beginPath() {{ this.current = []; }},
+  moveTo(x, y) {{ this.current.push([x, y]); }},
+  lineTo(x, y) {{ this.current.push([x, y]); }},
+  stroke() {{
+    if (this.current && this.current.length >= 2) {{
+      this.lines.push(this.current.slice(0, 2));
+    }}
+  }},
+  arc() {{}},
+  fill() {{}},
+  restore() {{}},
+  save() {{}},
+  setLineDash() {{}},
+}};
+
+const source = fs.readFileSync({json.dumps(str(script_path))}, "utf8");
+vm.runInNewContext(source + `
+overlayCache.shuttleObservations = [
+  {{ frame_index: 10, x: 10, y: 10, visible: true, trajectory_segment_id: 1 }},
+  {{ frame_index: 11, x: 20, y: 20, visible: true, trajectory_segment_id: 1 }},
+  {{ frame_index: 12, x: 70, y: 70, visible: true, trajectory_segment_id: 2 }},
+  {{ frame_index: 13, x: 80, y: 80, visible: true, trajectory_segment_id: 2 }},
+];
+drawShuttleTrail(drawContext, 13, {{ width: 100, height: 100 }}, {{ width: 100, height: 100 }});
+assert.strictEqual(JSON.stringify(drawContext.lines), JSON.stringify([
+  [[10, 10], [20, 20]],
+  [[70, 70], [80, 80]],
+]));
+`, {{ ...context, drawContext }});
+"""
+
+    result = subprocess.run(
+        ["node"],
+        input=node_source,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
+def test_landing_marker_prefers_landing_event_before_shuttle_fallback() -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    script_path = repo_root / "src" / "badminton_platform" / "ui" / "static" / "js" / "run_detail.js"
+    node_source = f"""
+const assert = require("assert");
+const fs = require("fs");
+const vm = require("vm");
+
+class FakeElement {{
+  constructor(attrs = {{}}) {{
+    this.attrs = {{ ...attrs }};
+    this.classList = {{ add() {{}}, remove() {{}}, toggle() {{}} }};
+    this.hidden = false;
+    this.style = {{}};
+    this.textContent = "";
+  }}
+  addEventListener() {{}}
+  getAttribute(name) {{
+    return this.attrs[name] ?? null;
+  }}
+  setAttribute(name, value) {{
+    this.attrs[name] = String(value);
+  }}
+  querySelector() {{
+    return null;
+  }}
+}}
+
+const videoShell = new FakeElement({{
+  "data-fps": "25",
+  "data-video-duration": "2",
+  "data-shuttle-observation-tolerance-frames": "1",
+  "data-overlay-window-before-frames": "60",
+  "data-overlay-window-after-frames": "60",
+  "data-shuttle-trail-window-frames": "18",
+  "data-replay-mode": "true",
+  "data-playback-segments": "[]",
+}});
+
+const document = {{
+  addEventListener() {{}},
+  getElementById() {{
+    return null;
+  }},
+  querySelector(selector) {{
+    return selector === ".video-shell" ? videoShell : null;
+  }},
+  querySelectorAll() {{
+    return [];
+  }},
+}};
+
+const context = {{
+  assert,
+  document,
+  window: {{ addEventListener() {{}}, devicePixelRatio: 1, location: {{ href: "http://test.local/" }} }},
+  setInterval() {{}},
+  console,
+  URL,
+}};
+
+const drawContext = {{
+  arcs: [],
+  beginPath() {{}},
+  arc(x, y, radius) {{ this.arcs.push([x, y, radius]); }},
+  restore() {{}},
+  save() {{}},
+  stroke() {{}},
+}};
+
+const source = fs.readFileSync({json.dumps(str(script_path))}, "utf8");
+vm.runInNewContext(source + `
+overlayCache.landingEvents = [
+  {{ frame_index: 10, hit_frame: 10, x: 1, y: 1, source: "landing_proxy" }},
+];
+overlayCache.shuttleByFrame = new Map([
+  [12, {{ frame_index: 12, x: 5, y: 5, visible: true }}],
+]);
+drawLandingMarker(drawContext, 12, {{ width: 200, height: 200 }}, {{ width: 100, height: 100 }});
+assert.strictEqual(JSON.stringify(drawContext.arcs[0]), JSON.stringify([2, 2, 20]));
+
+drawContext.arcs = [];
+overlayCache.landingEvents = [];
+drawLandingMarker(drawContext, 12, {{ width: 200, height: 200 }}, {{ width: 100, height: 100 }});
+assert.strictEqual(JSON.stringify(drawContext.arcs[0]), JSON.stringify([10, 10, 20]));
+`, {{ ...context, drawContext }});
+"""
+
+    result = subprocess.run(
+        ["node"],
+        input=node_source,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr

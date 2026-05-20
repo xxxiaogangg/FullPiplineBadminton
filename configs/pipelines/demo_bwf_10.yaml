@@ -6,7 +6,7 @@ pipeline:
   annotation_rally_selector: clip_manifest
   shot_window_before_frames: 12
   shot_window_after_frames: 12
-  shuttle_tracker: tracknet_v2
+  shuttle_tracker: tracknet_v3
   pose_estimator: rtmpose_coco17_v1
   pose_temporal_smoother: temporal_ema_v0
   court_detector: solo_court_net_v0
@@ -21,15 +21,22 @@ pipeline:
     weights_dir: models/solo_shuttle_pose
     device: auto
     score_threshold: 0.7
-    sample_offsets_frames: [-15, 0, 15]
-    sample_video_path: tests/fixtures/media/real_rallies/rally_01_evt_def580_to_evt_ec447c.mp4
-    sample_frame_indices: [151, 166, 181]
-  tracknet_v2:
-    root: third_party/tracknet_v2
-    checkpoint: models/tracknet_v2/best_model.pth
+    reference_strategy: first_n
+    reference_frame_count: 10
+  tracknet_v3:
+    model_source: internal
+    checkpoint: models/experiments/tracknet_full_20260519/v3/phase2_medium_20260519_232158/TrackNet_best.pt
+    inpaintnet_checkpoint: ""
     device: auto
     threshold: 0.5
+    top_k: 5
+    nms_radius: 8
+    seq_len: 8
+    bg_mode: subtract
+    median_strategy: window
+    eval_mode: weight
     input_size: [512, 288]
+    batch_size: 16
   rtmpose_coco17:
     det_model: yolox_l_8x8_300e_coco
     det_weights: models/openmmlab/yolox_l_8x8_300e_coco_20211126_140236-d3bd2b23.pth
@@ -37,7 +44,7 @@ pipeline:
     pose2d_weights: models/openmmlab/rtmpose-l_simcc-coco_pt-aic-coco_420e-256x192-1352a4d2_20230127.pth
     device: auto
     bbox_thr: 0.3
-    max_instances: 2
+    max_instances: 6
   pose_temporal_smoother_config:
     alpha: 0.75
     max_gap_frames: 2
@@ -51,6 +58,14 @@ pipeline:
     court_filter_continuity_override_margin_ratio: 0.08
     continuity_weight: 0.65
   solo_trajectory_event:
+    association:
+      enabled: true
+      max_candidates: 5
+      max_speed_px_per_frame: 180.0
+      max_acceleration_px: 260.0
+      speed_weight: 1.5
+      acceleration_weight: 1.0
+      pose_prior_weight: 0.15
     turn_window_frames: 2
     min_turn_velocity_px: 4.0
     min_turn_prominence_px: 5.0

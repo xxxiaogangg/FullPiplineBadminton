@@ -3,9 +3,12 @@ from __future__ import annotations
 import pytest
 
 from badminton_platform.adapters.haoge_court_zones import (
+    build_court_geometry_from_payload,
     classify_normalized_point,
     locate_court_point,
+    locate_court_payload_point,
     normalize_court_point,
+    normalize_court_payload_point,
     reference_zones,
 )
 
@@ -40,6 +43,69 @@ def test_normalizes_image_point_from_grid_points():
     normalized = normalize_court_point([75, 25], grid_points=GRID_POINTS)
 
     assert normalized == pytest.approx({"x": 0.75, "y": 0.25})
+
+
+def test_payload_helpers_prefer_cached_homography_over_court_info():
+    court = {
+        "homography": [
+            [0.005, 0.0, 0.0],
+            [0.0, 0.005, 0.0],
+            [0.0, 0.0, 1.0],
+        ],
+        "court_info": COURT_INFO,
+    }
+
+    geometry = build_court_geometry_from_payload(court)
+    normalized = normalize_court_payload_point([100, 100], court)
+    located = locate_court_payload_point([100, 100], court)
+
+    assert geometry is not None
+    assert normalized == pytest.approx({"x": 0.5, "y": 0.5})
+    assert located is not None
+    assert located["normalized"] == pytest.approx({"x": 0.5, "y": 0.5})
+
+
+def test_payload_helpers_support_homography_only_payload():
+    court = {
+        "homography": [
+            [0.005, 0.0, 0.0],
+            [0.0, 0.005, 0.0],
+            [0.0, 0.0, 1.0],
+        ]
+    }
+
+    normalized = normalize_court_payload_point([100, 100], court)
+    located = locate_court_payload_point([100, 100], court)
+
+    assert normalized == pytest.approx({"x": 0.5, "y": 0.5})
+    assert located is not None
+    assert located["normalized"] == pytest.approx({"x": 0.5, "y": 0.5})
+
+
+def test_payload_helpers_support_corners_only_payload():
+    court = {
+        "corners": [
+            [0.0, 0.0],
+            [200.0, 0.0],
+            [200.0, 200.0],
+            [0.0, 200.0],
+        ]
+    }
+
+    normalized = normalize_court_payload_point([50, 150], court)
+    located = locate_court_payload_point([50, 150], court)
+
+    assert normalized == pytest.approx({"x": 0.25, "y": 0.75})
+    assert located is not None
+    assert located["normalized"] == pytest.approx({"x": 0.25, "y": 0.75})
+
+
+def test_payload_helpers_fall_back_to_court_info_when_homography_is_missing():
+    court = {"court_info": COURT_INFO}
+
+    normalized = normalize_court_payload_point([25, 75], court)
+
+    assert normalized == pytest.approx({"x": 0.25, "y": 0.75})
 
 
 def test_locates_top_bottom_halves_and_left_right_lanes():
@@ -119,4 +185,3 @@ def test_missing_court_or_outside_point_returns_none():
     assert normalize_court_point([50, 50], grid_points=[]) is None
     assert locate_court_point([120, 50], court_info=COURT_INFO) is None
     assert classify_normalized_point(1.2, 0.5) is None
-

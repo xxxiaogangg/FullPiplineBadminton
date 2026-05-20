@@ -25,6 +25,7 @@ ARTIFACT_PATHS = {
     "event_proposals": "events/event_proposals.jsonl",
     "shot_records": "shots/shot_records.jsonl",
     "action_predictions": "shots/action_predictions.jsonl",
+    "court_reference": "analysis/court_reference.json",
     "quality_report": "qa/quality_report.json",
 }
 
@@ -64,6 +65,9 @@ class RunStorage:
 
     def write_actions(self, actions: list[ActionPrediction]) -> int:
         return write_jsonl(self.path("action_predictions"), actions)
+
+    def write_court_reference(self, reference: dict) -> None:
+        write_json(self.path("court_reference"), reference)
 
     def write_quality_report(self, report: QualityReport) -> None:
         write_json(self.path("quality_report"), report)

@@ -83,9 +83,26 @@ def test_evaluate_action_predictions_remaps_gold_and_topk_to_group24(tmp_path):
         "正手推挑球": 1,
         "正手杀球": 1,
     }
+    assert report["gold_label_distribution"] == {
+        "反手搓放网前球": 1,
+        "头顶杀球": 1,
+        "正手推挑球": 1,
+    }
+    assert report["top5_label_distribution"] == {
+        "反手搓放网前球": 1,
+        "头顶杀球": 2,
+        "正手推挑球": 1,
+        "正手杀球": 2,
+    }
+    assert report["confusion_matrix"] == {
+        "反手搓放网前球": {"反手搓放网前球": 1},
+        "头顶杀球": {"正手杀球": 1},
+        "正手推挑球": {"正手推挑球": 1},
+    }
     assert report["top1_collapse_ratio"] == 1 / 3
     assert report["mean_top1_confidence"] == 0.8833333333333333
     assert report["confusion_top_pairs"] == [{"gold": "头顶杀球", "pred": "正手杀球", "count": 1}]
+    assert report["per_shot"][0]["top5_raw"] == ["正手推球", "头顶杀球"]
 
 
 def test_evaluate_action_predictions_counts_missing_failed_and_empty_as_full_misses(tmp_path):
@@ -144,6 +161,36 @@ def test_evaluate_action_predictions_counts_missing_failed_and_empty_as_full_mis
     assert report["top5_accuracy_on_evaluated"] == 1.0
     assert report["top1_accuracy"] == 1 / 6
     assert report["top5_accuracy"] == 2 / 6
+
+
+def test_evaluate_action_rows_accepts_in_memory_actions_and_topk_alias():
+    module = _load_script_module()
+    annotation = {
+        "events": [
+            {"event_id": "evt_1", "type": "SHOT", "details": {"minor": "正手挑球"}},
+        ]
+    }
+    shots = [_shot("shot_0001", "evt_1", "wrong_summary")]
+    actions = [
+        {
+            "shot_id": "shot_0001",
+            "status": "ok",
+            "topk": [{"label": "正手推球", "score": 0.75}],
+        }
+    ]
+
+    report = module.evaluate_action_rows(
+        shots,
+        actions,
+        annotation,
+        label_remap={"正手挑球": "正手推挑球", "正手推球": "正手推挑球"},
+    )
+
+    assert report["run_dir"] is None
+    assert report["annotation_json"] is None
+    assert report["label_remap"] == "in_memory"
+    assert report["top1_accuracy"] == 1.0
+    assert report["top1_label_distribution"] == {"正手推挑球": 1}
 
 
 def _write_jsonl(path: Path, rows: list[dict]) -> None:

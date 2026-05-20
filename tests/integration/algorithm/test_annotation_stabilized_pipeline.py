@@ -76,6 +76,8 @@ pipeline:
     events = read_jsonl(run_dir / "events" / "event_proposals.jsonl")
     shots = read_jsonl(run_dir / "shots" / "shot_records.jsonl")
     actions = read_jsonl(run_dir / "shots" / "action_predictions.jsonl")
+    court_reference = read_json(run_dir / "analysis" / "court_reference.json")
+    manifest = read_json(run_dir / "run_manifest.json")
     quality = read_json(run_dir / "qa" / "quality_report.json")
 
     event_types = [event["event_type"] for event in events]
@@ -85,8 +87,14 @@ pipeline:
     assert all(action["provenance"]["method_id"] == "bwf_annotation_gold_v1" for action in actions)
     assert observations[0]["court"]["schema"] == "solo_reference_v0"
     assert len(observations[0]["court"]["grid_points"]) == 35
+    assert court_reference == observations[0]["court"]
+    assert manifest["artifacts"]["court_reference"]["path"] == "analysis/court_reference.json"
+    assert all(shot["summary"]["landing_proxy"]["schema"] == "landing_proxy_v0" for shot in shots)
     assert "pose_coco17_raw" in observations[0]["features"]
-    assert observations[1]["features"]["pose_coco17"]["instances"][0]["interpolated"] is True
+    assert observations[1]["features"]["pose_coco17_smoothed"]["instances"][0]["interpolated"] is True
+    assert observations[0]["shuttle"]["trajectory_segment_id"] == 1
+    assert observations[0]["shuttle"]["metadata"]["trajectory_segment_id"] == 1
+    assert observations[0]["features"]["solo_trajectory_event"]["trajectory_segment_id"] == 1
     assert quality["summary"]["court_reference_status"] == "ok"
     assert quality["summary"]["court_reference_count"] == len(observations)
     assert quality["summary"]["pose_interpolated_instances"] == 1
@@ -132,15 +140,105 @@ pipeline:
     run_dir = run_annotation_pipeline(video, ANNOTATION, config, tmp_path / "runs")
 
     observations = read_jsonl(run_dir / "observations" / "frame_observations.jsonl")
+    court_reference = read_json(run_dir / "analysis" / "court_reference.json")
     quality = read_json(run_dir / "qa" / "quality_report.json")
 
     assert observations[0]["court"]["schema"] == "solo_court_net_v0"
     assert observations[0]["court"]["method"] == "solo_court_net_v0"
     assert observations[0]["court"]["frame"] == 87
     assert len(observations[0]["court"]["grid_points"]) == 35
+    assert court_reference == observations[0]["court"]
     assert quality["summary"]["court_detector_status"] == "ok"
     assert quality["summary"]["court_detector_frame"] == 87
     assert quality["summary"]["court_detector_count"] == len(observations)
+
+
+def test_annotation_pipeline_without_tracknet_writes_missing_landing_proxy_and_skips_court_reference(tmp_path):
+    config = tmp_path / "baseline.yaml"
+    config.write_text(
+        """
+pipeline:
+  name: test_baseline_no_tracknet
+  mode: bwf_annotation
+  rally_limit: 1
+  include_serves: true
+  shot_window_before_frames: 12
+  shot_window_after_frames: 12
+""",
+        encoding="utf-8",
+    )
+    video = tmp_path / "input.mp4"
+    video.write_bytes(b"mp4 placeholder")
+
+    run_dir = run_annotation_pipeline(video, ANNOTATION, config, tmp_path / "runs")
+
+    shots = read_jsonl(run_dir / "shots" / "shot_records.jsonl")
+    manifest = read_json(run_dir / "run_manifest.json")
+    quality = read_json(run_dir / "qa" / "quality_report.json")
+
+    assert manifest["status"] == "ok"
+    assert "court_reference" not in manifest["artifacts"]
+    assert not (run_dir / "analysis" / "court_reference.json").exists()
+    assert len(shots) > 0
+    assert all(shot["summary"]["landing_proxy"]["schema"] == "landing_proxy_v0" for shot in shots)
+    assert all(shot["summary"]["landing_proxy"]["status"] == "missing" for shot in shots)
+    assert quality["summary"]["visual_observations"] == "skipped"
+
+
+def test_landing_proxy_uses_court_reference_for_clamped_normalized_zone(tmp_path, monkeypatch):
+    reference = tmp_path / "court_reference.json"
+    reference.write_text(
+        json.dumps(
+            {
+                "frame": 0,
+                "image_shape": [120, 200],
+                "court_info": [
+                    [0, 50],
+                    [200, 50],
+                    [0, 75],
+                    [200, 75],
+                    [0, 100],
+                    [200, 100],
+                ],
+                "net_info": [
+                    [0, 74],
+                    [200, 74],
+                    [0, 76],
+                    [200, 76],
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    config = tmp_path / "court_landing_proxy.yaml"
+    config.write_text(
+        f"""
+pipeline:
+  name: test_court_landing_proxy
+  mode: bwf_annotation
+  rally_limit: 1
+  include_serves: true
+  shot_window_before_frames: 12
+  shot_window_after_frames: 12
+  court_reference: solo_reference_v0
+  court_reference_file: {reference}
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(annotation_pipeline, "_make_observations", _outside_court_landing_observations)
+    video = tmp_path / "input.mp4"
+    video.write_bytes(b"mp4 placeholder")
+
+    run_dir = run_annotation_pipeline(video, ANNOTATION, config, tmp_path / "runs")
+
+    shots = read_jsonl(run_dir / "shots" / "shot_records.jsonl")
+    proxy = shots[0]["summary"]["landing_proxy"]
+
+    assert proxy["status"] == "ok"
+    assert proxy["pixel"] == {"x": 100.0, "y": 25.0}
+    assert proxy["court"] == {"x": 0.5, "y": 0.0, "unit": "normalized"}
+    assert proxy["zone"]["normalized"] == {"x": 0.5, "y": 0.0}
+    assert "court_status" not in proxy
 
 
 def test_stabilized_pipeline_fails_when_solo_detector_returns_no_court(tmp_path, monkeypatch):
@@ -222,6 +320,24 @@ def _shuttle_observation(frame_index: int, y: float, *, pose_x: float | None = N
         shuttle={"xy": [100.0, y], "visible": True, "confidence": 0.9},
         features=features,
     )
+
+
+def _outside_court_landing_observations(_config: dict) -> tuple[list[FrameObservation], dict]:
+    observations = [
+        _shuttle_observation(70, 25.0),
+        _shuttle_observation(71, 25.0),
+        _shuttle_observation(72, 25.0),
+    ]
+    return observations, {
+        "visual_observations": "synthetic_test",
+        "shuttle_observations": len(observations),
+        "shuttle_visible_count": len(observations),
+        "tracknet_skipped_tail_frames": 0,
+        "tracknet_device": None,
+        "pose_observations": 0,
+        "pose_instances": 0,
+        "pose_device": None,
+    }
 
 
 class _FakeCourtDetector:

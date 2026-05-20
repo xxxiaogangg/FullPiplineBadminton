@@ -232,7 +232,10 @@
             <div class="shot-title-stack">
               <strong>{{ shot.technique }}</strong>
               <div class="shot-action-tags">
-                <em class="action-tag algo">算法 {{ shot.algorithm_technique }}</em>
+                <em class="action-tag algo">聚合 {{ shot.algorithm_technique }}</em>
+                {% if shot.algorithm_label and shot.algorithm_label != "unknown" %}
+                <em class="action-tag algo">24类 {{ shot.algorithm_label }}</em>
+                {% endif %}
                 {% if shot.gold_action %}
                 <em class="action-tag gold">标注 {{ shot.gold_action }}</em>
                 {% endif %}
@@ -248,6 +251,8 @@
             <div><dt>落点</dt><dd>{{ shot.landing }}</dd></div>
             <div><dt>结果</dt><dd>{{ shot.result }}</dd></div>
             <div><dt>置信度</dt><dd>{{ shot.confidence }}</dd></div>
+            <div><dt>Top-k</dt><dd>{{ shot.topk_summary }}</dd></div>
+            <div><dt>诊断</dt><dd>{{ shot.diagnostics_summary }}</dd></div>
           </dl>
         </article>
         {% endfor %}

@@ -9,7 +9,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
-from badminton_platform.adapters.haoge_court_zones import locate_court_point, normalize_court_point
+from badminton_platform.adapters.haoge_court_zones import (
+    locate_court_payload_point,
+    normalize_court_payload_point,
+)
 from badminton_platform.ui.services.artifact_reader import ArtifactReader, ArtifactReadResult
 
 
@@ -18,6 +21,7 @@ ARTIFACTS = {
     "video_manifest": "video_manifest.json",
     "cache_index": "cache_index.json",
     "frame_observations": "observations/frame_observations.jsonl",
+    "court_reference": "analysis/court_reference.json",
     "event_proposals": "events/event_proposals.jsonl",
     "shot_records": "shots/shot_records.jsonl",
     "action_predictions": "shots/action_predictions.jsonl",
@@ -79,11 +83,26 @@ LAYER_BUTTONS = [
     {"id": "hit", "icon": "HT", "label": "击球", "enabled": True},
     {"id": "landing", "icon": "LD", "label": "落点", "enabled": False},
 ]
-OverlayCacheKey = tuple[str, int, int, str, int, int, Optional[float]]
+OverlayCacheKey = tuple[
+    str,
+    int,
+    int,
+    str,
+    int,
+    int,
+    str,
+    int,
+    int,
+    str,
+    int,
+    int,
+    Optional[float],
+]
 MAX_OVERLAY_CACHE_ENTRIES = 4
 MAX_LANDING_HEAT_POINTS = 240
 MAX_PLAYER_TIMELINE_POINTS = 240
 MAX_PLAYER_HEAT_POINTS = 90
+OPTIONAL_MISSING_ARTIFACTS = {"court_reference"}
 _OVERLAY_CACHE: OrderedDict[OverlayCacheKey, "OverlayObservationCache"] = OrderedDict()
 _OVERLAY_CACHE_LOCK = threading.Lock()
 
@@ -107,6 +126,8 @@ class OverlayObservationCache:
     court_reference: dict[str, Any]
     event_proposals: list[dict[str, Any]]
     event_frames: list[int]
+    landing_events: list[dict[str, Any]]
+    landing_frames: list[int]
 
 
 @dataclass
@@ -206,6 +227,11 @@ class RunReader:
             if artifacts["frame_observations"].status == "ok"
             else []
         )
+        court_reference = (
+            _court_reference_payload(artifacts["court_reference"].data)
+            if artifacts["court_reference"].status == "ok"
+            else {}
+        )
         shuttle_observations = _compress_shuttle_observations(
             frame_rows,
             fps=fps,
@@ -225,6 +251,7 @@ class RunReader:
             shots=shots,
             frame_rows=frame_rows,
             event_rows=event_rows,
+            court_reference=court_reference,
             shuttle_observations=shuttle_observations,
             pose_observations=pose_observations,
             quality_summary=quality_summary,
@@ -288,6 +315,12 @@ class RunReader:
                 start_frame,
                 end_frame,
             ),
+            "landing_events": _observations_window(
+                cache.landing_events,
+                cache.landing_frames,
+                start_frame,
+                end_frame,
+            ),
         }
 
 
@@ -327,6 +360,8 @@ def _artifact_warnings(artifacts: dict[str, ArtifactReadResult]) -> list[str]:
     warnings: list[str] = []
     for name, result in artifacts.items():
         if result.status == "missing":
+            if name in OPTIONAL_MISSING_ARTIFACTS:
+                continue
             warnings.append(f"{name} missing: {result.path}")
         elif result.status == "invalid":
             warnings.append(f"{name} invalid: {result.error}")
@@ -336,9 +371,11 @@ def _artifact_warnings(artifacts: dict[str, ArtifactReadResult]) -> list[str]:
 def _overlay_cache(run_dir: Path, fps: float | None) -> OverlayObservationCache:
     frame_path = run_dir / ARTIFACTS["frame_observations"]
     event_path = run_dir / ARTIFACTS["event_proposals"]
-    key = _overlay_cache_key(frame_path, event_path, fps)
+    shot_path = run_dir / ARTIFACTS["shot_records"]
+    court_reference_path = run_dir / ARTIFACTS["court_reference"]
+    key = _overlay_cache_key(frame_path, event_path, shot_path, court_reference_path, fps)
     if key is None:
-        return OverlayObservationCache([], [], [], [], [], [], {}, [], [])
+        return OverlayObservationCache([], [], [], [], [], [], {}, [], [], [], [])
 
     with _OVERLAY_CACHE_LOCK:
         cached = _OVERLAY_CACHE.get(key)
@@ -348,6 +385,8 @@ def _overlay_cache(run_dir: Path, fps: float | None) -> OverlayObservationCache:
 
     rows = _read_frame_rows(frame_path)
     event_rows = _read_jsonl_rows(event_path)
+    shot_rows = _read_jsonl_rows(shot_path)
+    court_reference = _read_court_reference(court_reference_path)
     shuttle_observations, shuttle_frames = _sort_observations_by_frame(
         _compress_shuttle_observations(rows, fps=fps)
     )
@@ -355,10 +394,13 @@ def _overlay_cache(run_dir: Path, fps: float | None) -> OverlayObservationCache:
         _compress_pose_observations(rows)
     )
     court_observations, court_frames = _sort_observations_by_frame(
-        _compress_court_observations(rows, fps=fps)
+        _court_observations(rows, fps=fps, court_reference=court_reference)
     )
     event_proposals, event_frames = _sort_observations_by_frame(
         _normalize_hit_candidates(event_rows, fps=fps)
+    )
+    landing_events, landing_frames = _sort_observations_by_frame(
+        _landing_events(shot_rows, shuttle_observations)
     )
     cached = OverlayObservationCache(
         shuttle_observations=shuttle_observations,
@@ -370,6 +412,8 @@ def _overlay_cache(run_dir: Path, fps: float | None) -> OverlayObservationCache:
         court_reference=_court_reference(court_observations),
         event_proposals=event_proposals,
         event_frames=event_frames,
+        landing_events=landing_events,
+        landing_frames=landing_frames,
     )
     with _OVERLAY_CACHE_LOCK:
         existing = _OVERLAY_CACHE.get(key)
@@ -385,6 +429,8 @@ def _overlay_cache(run_dir: Path, fps: float | None) -> OverlayObservationCache:
 def _overlay_cache_key(
     frame_path: Path,
     event_path: Path,
+    shot_path: Path,
+    court_reference_path: Path,
     fps: float | None,
 ) -> OverlayCacheKey | None:
     try:
@@ -398,6 +444,20 @@ def _overlay_cache_key(
     except OSError:
         event_mtime_ns = 0
         event_size = 0
+    try:
+        shot_stat = shot_path.stat()
+        shot_mtime_ns = shot_stat.st_mtime_ns
+        shot_size = shot_stat.st_size
+    except OSError:
+        shot_mtime_ns = 0
+        shot_size = 0
+    try:
+        court_stat = court_reference_path.stat()
+        court_mtime_ns = court_stat.st_mtime_ns
+        court_size = court_stat.st_size
+    except OSError:
+        court_mtime_ns = 0
+        court_size = 0
     return (
         str(frame_path.resolve(strict=False)),
         frame_stat.st_mtime_ns,
@@ -405,6 +465,12 @@ def _overlay_cache_key(
         str(event_path.resolve(strict=False)),
         event_mtime_ns,
         event_size,
+        str(shot_path.resolve(strict=False)),
+        shot_mtime_ns,
+        shot_size,
+        str(court_reference_path.resolve(strict=False)),
+        court_mtime_ns,
+        court_size,
         fps,
     )
 
@@ -442,6 +508,14 @@ def _read_frame_rows(path: Path) -> list[dict[str, Any]]:
     return _read_jsonl_rows(path)
 
 
+def _read_court_reference(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {}
+    return _court_reference_payload(data)
+
+
 def _sort_observations_by_frame(
     observations: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], list[int]]:
@@ -454,6 +528,34 @@ def _sort_observations_by_frame(
         key=lambda item: item[0],
     )
     return [row for _, row in sorted_rows], [frame_index for frame_index, _ in sorted_rows]
+
+
+def _court_observations(
+    rows: Any,
+    *,
+    fps: float | None = None,
+    court_reference: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    if court_reference:
+        return [_court_reference_observation(court_reference, fps=fps)]
+    return _compress_court_observations(rows, fps=fps)
+
+
+def _court_reference_observation(
+    court_reference: dict[str, Any],
+    *,
+    fps: float | None = None,
+) -> dict[str, Any]:
+    frame_index = _to_int(court_reference.get("frame_index"))
+    if frame_index is None:
+        frame_index = _to_int(court_reference.get("frame")) or 0
+    timestamp_s = _to_float(court_reference.get("timestamp_s"))
+    if timestamp_s is None:
+        timestamp_s = _frame_to_seconds(frame_index, fps) or 0.0
+    row = dict(court_reference)
+    row["frame_index"] = frame_index
+    row["timestamp_s"] = timestamp_s
+    return row
 
 
 def _compress_court_observations(rows: Any, fps: float | None = None) -> list[dict[str, Any]]:
@@ -480,6 +582,18 @@ def _compress_court_observations(rows: Any, fps: float | None = None) -> list[di
     return compressed
 
 
+def _court_reference_payload(data: Any) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        return {}
+    for candidate in (data, data.get("court"), data.get("court_reference")):
+        if not isinstance(candidate, dict):
+            continue
+        normalized = _normalize_court_payload(candidate)
+        if _has_court_geometry(normalized):
+            return normalized
+    return {}
+
+
 def _court_payload(row: dict[str, Any]) -> dict[str, Any]:
     features = _dict_or_empty(row.get("features"))
     court = row.get("court")
@@ -490,6 +604,15 @@ def _court_payload(row: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(court, dict):
         return {}
     return _normalize_court_payload(court)
+
+
+def _has_court_geometry(court: dict[str, Any]) -> bool:
+    return bool(
+        court.get("court_info")
+        or court.get("corners")
+        or court.get("grid_points")
+        or court.get("homography")
+    )
 
 
 def _normalize_court_payload(court: dict[str, Any]) -> dict[str, Any]:
@@ -507,6 +630,8 @@ def _normalize_court_payload(court: dict[str, Any]) -> dict[str, Any]:
     corners = _normalize_points(normalized.get("corners"))
     if corners:
         normalized["corners"] = corners
+        if "court_info" not in normalized and len(corners) >= 4:
+            normalized["court_info"] = _court_info_from_corners(corners)
 
     net_info = _normalize_points(court.get("net_info"))
     if net_info:
@@ -527,6 +652,13 @@ def _normalize_court_payload(court: dict[str, Any]) -> dict[str, Any]:
         normalized["image_shape"] = image_shape
 
     return normalized
+
+
+def _court_info_from_corners(corners: list[list[float]]) -> list[list[float]]:
+    top_left, top_right, bottom_right, bottom_left = corners[:4]
+    mid_left = _average_point(top_left, bottom_left)
+    mid_right = _average_point(top_right, bottom_right)
+    return [top_left, top_right, mid_left, mid_right, bottom_left, bottom_right]
 
 
 def _normalize_points(value: Any) -> list[list[float]]:
@@ -892,6 +1024,8 @@ def _join_shots(shots: Any, predictions: Any, fps: float | None = None) -> list[
                 "confidence": shot.get("confidence", ""),
                 "action_status": action.get("status", "missing"),
                 "topk": _normalize_topk(action),
+                "action_diagnostics": _action_diagnostics(action),
+                "landing_proxy": _shot_landing_proxy(shot),
                 "gold_major": gold_action["gold_major"],
                 "gold_minor": gold_action["gold_minor"],
             }
@@ -926,19 +1060,19 @@ def _compress_shuttle_observations(rows: Any, fps: float | None = None) -> list[
             visible = bool(row.get("visible", x is not None and y is not None))
             confidence = _to_float(row.get("confidence"))
 
-        compressed.append(
-            {
-                "frame_index": frame_index,
-                "timestamp_s": _to_float(row.get("timestamp_s"))
-                or _frame_to_seconds(frame_index, fps)
-                or 0.0,
-                "x": x,
-                "y": y,
-                "visible": visible and x is not None and y is not None,
-                "confidence": confidence,
-                "signal": signal,
-            }
-        )
+        compressed_row = {
+            "frame_index": frame_index,
+            "timestamp_s": _to_float(row.get("timestamp_s"))
+            or _frame_to_seconds(frame_index, fps)
+            or 0.0,
+            "x": x,
+            "y": y,
+            "visible": visible and x is not None and y is not None,
+            "confidence": confidence,
+            "signal": signal,
+        }
+        compressed_row.update(_shuttle_metadata(row, shuttle if isinstance(shuttle, dict) else {}))
+        compressed.append(compressed_row)
     return compressed
 
 
@@ -996,6 +1130,29 @@ def _shuttle_payload(row: dict[str, Any]) -> tuple[Any, str]:
     return row.get("shuttle"), "raw"
 
 
+def _shuttle_metadata(row: dict[str, Any], shuttle: dict[str, Any]) -> dict[str, Any]:
+    features = _dict_or_empty(row.get("features"))
+    metadata: dict[str, Any] = {}
+    for source in (
+        row.get("shuttle"),
+        shuttle,
+        row.get("solo_trajectory_event"),
+        features.get("solo_trajectory_event"),
+    ):
+        if not isinstance(source, dict):
+            continue
+        for key in (
+            "trajectory_segment_id",
+            "filter_reason",
+            "segment_break_reason",
+            "near_boundary",
+            "offscreen_gap",
+        ):
+            if key in source:
+                metadata[key] = source[key]
+    return metadata
+
+
 def _pose_payload(row: dict[str, Any]) -> tuple[Any, str]:
     features = _dict_or_empty(row.get("features"))
     for key, signal in (
@@ -1010,8 +1167,12 @@ def _pose_payload(row: dict[str, Any]) -> tuple[Any, str]:
         value = features.get(key)
         if isinstance(value, dict):
             return value, signal
+    if isinstance(row.get("pose_coco17"), dict) and isinstance(row.get("pose_coco17_raw"), dict):
+        return row.get("pose_coco17"), "smoothed"
     if isinstance(features.get("pose_coco17"), dict) and isinstance(features.get("pose_coco17_raw"), dict):
         return features.get("pose_coco17"), "smoothed"
+    if isinstance(row.get("pose_coco17"), dict):
+        return row.get("pose_coco17"), "raw"
     return features.get("pose_coco17"), "raw"
 
 
@@ -1115,6 +1276,7 @@ def _build_presentation(
     shots: list[dict[str, Any]],
     frame_rows: list[dict[str, Any]],
     event_rows: list[dict[str, Any]],
+    court_reference: dict[str, Any],
     shuttle_observations: list[dict[str, Any]],
     pose_observations: list[dict[str, Any]],
     quality_summary: dict[str, Any],
@@ -1139,7 +1301,11 @@ def _build_presentation(
     )
     if duration_s is None:
         duration_s = 0.0
-    court_observations = _compress_court_observations(frame_rows, fps=video.get("fps"))
+    court_observations = _court_observations(
+        frame_rows,
+        fps=video.get("fps"),
+        court_reference=court_reference,
+    )
     hit_candidates = _normalize_hit_candidates(event_rows, fps=video.get("fps"))
     display_shots = _shots_with_replay_seek_times(shots, replay, video.get("fps"))
     display_hit_candidates = _events_with_replay_times(hit_candidates, replay, video.get("fps"))
@@ -1226,7 +1392,7 @@ def _build_presentation(
             "plotted_hits": len(mapped_heatmap_points),
             "rendered_hits": len(heatmap_points),
             "missing_hits": max(0, len(display_shots) - len(mapped_heatmap_points)),
-            "source_label": "轨迹估算/击球后可见点 + 场地映射",
+            "source_label": _heatmap_source_label(display_shots),
             "legend": [
                 {"label": players[0]["player_id"], "color": players[0]["color"]},
                 {"label": players[1]["player_id"], "color": players[1]["color"]},
@@ -1736,10 +1902,17 @@ def _shot_feed(
         player = role_to_player.get(role, ROLE_PRESENTATION["unknown"])
         hit_frame = _to_int(shot.get("hit_frame"))
         motion = _motion_near_frame(shuttle_observations, hit_frame)
-        landing = _landing_observation(shuttle_observations, hit_frame)
-        landing_court = _court_for_frame(court_observations, _observation_frame(landing) or hit_frame)
-        landing_zone = _landing_zone(landing, landing_court)
+        landing_proxy = _landing_proxy_payload(shot)
+        landing = None if landing_proxy else _landing_observation(shuttle_observations, hit_frame)
+        landing_frame = _landing_proxy_frame(landing_proxy) if landing_proxy else _observation_frame(landing)
+        landing_court = _court_for_frame(court_observations, landing_frame or hit_frame)
+        landing_zone = (
+            _landing_proxy_zone(landing_proxy)
+            if landing_proxy
+            else _landing_zone(landing, landing_court)
+        )
         action_label = _primary_action_label(shot)
+        raw_action_label = _primary_raw_action_label(shot)
         feed.append(
             {
                 "shot_id": shot.get("shot_id", ""),
@@ -1750,7 +1923,9 @@ def _shot_feed(
                 "color": player.get("color", ROLE_PRESENTATION["unknown"]["color"]),
                 "technique": _tech_label(action_label),
                 "algorithm_technique": _tech_label(action_label),
-                "algorithm_label": action_label,
+                "algorithm_label": raw_action_label,
+                "topk_summary": _topk_summary(shot.get("topk")),
+                "diagnostics_summary": _diagnostics_summary(shot.get("action_diagnostics")),
                 "gold_major": _first_text(shot.get("gold_major")),
                 "gold_minor": _first_text(shot.get("gold_minor")),
                 "gold_action": _gold_action_summary(shot),
@@ -1759,7 +1934,9 @@ def _shot_feed(
                 "speed": motion["speed_label"],
                 "angle": motion["angle_label"],
                 "height": "待标定",
-                "landing": _landing_label(landing, landing_zone),
+                "landing": _landing_proxy_label(landing_proxy, landing_zone)
+                if landing_proxy
+                else _landing_label(landing, landing_zone),
                 "landing_zone": landing_zone or {},
                 "result": _result_label(shot),
                 "confidence": _confidence_label(shot),
@@ -1788,18 +1965,30 @@ def _heatmap_points(
     points = []
     for shot in shots:
         hit_frame = _to_int(shot.get("hit_frame"))
-        observation = _landing_observation(shuttle_observations, hit_frame)
-        if not observation:
-            continue
-        x = _to_float(observation.get("x"))
-        y = _to_float(observation.get("y"))
-        if x is None or y is None:
-            continue
-        landing_court = _court_for_frame(court_observations, _observation_frame(observation) or hit_frame)
-        normalized = _normalize_spatial_court_point([x, y], landing_court)
+        landing_proxy = _landing_proxy_payload(shot)
+        landing_zone = None
+        if landing_proxy:
+            if not _landing_proxy_is_ok(landing_proxy):
+                continue
+            landing_court = _court_for_frame(
+                court_observations,
+                _landing_proxy_frame(landing_proxy) or hit_frame,
+            )
+            normalized = _landing_proxy_court_point(landing_proxy, landing_court)
+            landing_zone = _landing_proxy_zone(landing_proxy)
+        else:
+            observation = _landing_observation(shuttle_observations, hit_frame)
+            if not observation:
+                continue
+            x = _to_float(observation.get("x"))
+            y = _to_float(observation.get("y"))
+            if x is None or y is None:
+                continue
+            landing_court = _court_for_frame(court_observations, _observation_frame(observation) or hit_frame)
+            normalized = _normalize_spatial_court_point([x, y], landing_court)
+            landing_zone = _landing_zone(observation, landing_court)
         if normalized is None:
             continue
-        landing_zone = _landing_zone(observation, landing_court)
         role = _normalize_role(shot.get("hitter_role")) or "unknown"
         color = ROLE_PRESENTATION.get(role, ROLE_PRESENTATION["unknown"])["color"]
         point = {
@@ -1819,6 +2008,90 @@ def _heatmap_points(
             point["tactical_zone_label"] = landing_zone["tactical_zone_label"]
         points.append(point)
     return points
+
+
+def _heatmap_source_label(shots: list[dict[str, Any]]) -> str:
+    if any(_landing_proxy_payload(shot) for shot in shots):
+        return "落点估算 + 场地映射"
+    return "轨迹估算/击球后可见点 + 场地映射"
+
+
+def _landing_events(
+    shots: Any,
+    shuttle_observations: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    shot_rows = shots if isinstance(shots, list) else []
+    events = []
+    for shot in shot_rows:
+        if not isinstance(shot, dict):
+            continue
+        hit_frame = _to_int(shot.get("hit_frame"))
+        if hit_frame is None:
+            continue
+        proxy = _shot_landing_proxy(shot)
+        event = (
+            _landing_event_from_proxy(shot, proxy, hit_frame)
+            if proxy
+            else _landing_event_from_shuttle(shot, shuttle_observations, hit_frame)
+        )
+        if event:
+            events.append(event)
+    return events
+
+
+def _landing_event_from_proxy(
+    shot: dict[str, Any],
+    proxy: dict[str, Any],
+    hit_frame: int,
+) -> dict[str, Any] | None:
+    if not _landing_proxy_is_ok(proxy):
+        return None
+    pixel = _landing_proxy_pixel(proxy)
+    if pixel is None:
+        return None
+    event = {
+        "event_type": "landing",
+        "source": "landing_proxy",
+        "shot_id": _first_text(shot.get("shot_id")),
+        "frame_index": hit_frame,
+        "hit_frame": hit_frame,
+        "landing_frame_index": _landing_proxy_frame(proxy) or hit_frame,
+        "x": pixel[0],
+        "y": pixel[1],
+        "confidence": _to_float(proxy.get("confidence")),
+    }
+    court = _dict_or_empty(proxy.get("court"))
+    if court:
+        event["court"] = court
+    zone = _landing_proxy_zone(proxy)
+    if zone:
+        event["zone"] = zone
+    return event
+
+
+def _landing_event_from_shuttle(
+    shot: dict[str, Any],
+    shuttle_observations: list[dict[str, Any]],
+    hit_frame: int,
+) -> dict[str, Any] | None:
+    observation = _landing_observation(shuttle_observations, hit_frame)
+    if not observation:
+        return None
+    x = _to_float(observation.get("x"))
+    y = _to_float(observation.get("y"))
+    if x is None or y is None:
+        return None
+    return {
+        "event_type": "landing",
+        "source": "shuttle_fallback",
+        "shot_id": _first_text(shot.get("shot_id")),
+        "frame_index": hit_frame,
+        "hit_frame": hit_frame,
+        "landing_frame_index": _observation_frame(observation) or hit_frame,
+        "x": x,
+        "y": y,
+        "confidence": _to_float(observation.get("confidence")),
+    }
 
 
 def _player_heatmap(
@@ -1917,11 +2190,7 @@ def _player_court_point_from_observation(
 def _normalize_spatial_court_point(point: Any, court: dict[str, Any]) -> dict[str, float] | None:
     if not court:
         return None
-    normalized = normalize_court_point(
-        point,
-        court_info=court.get("court_info"),
-        grid_points=court.get("grid_points"),
-    )
+    normalized = normalize_court_payload_point(point, court)
     if normalized is None:
         return None
     x = _to_float(normalized.get("x"))
@@ -2001,6 +2270,51 @@ def _primary_action_label(shot: dict[str, Any]) -> str:
         if isinstance(first, dict):
             return str(first.get("label") or "unknown")
     return "unknown"
+
+
+def _primary_raw_action_label(shot: dict[str, Any]) -> str:
+    topk = shot.get("topk")
+    if isinstance(topk, list) and topk:
+        first = topk[0]
+        if isinstance(first, dict):
+            return str(first.get("raw_label") or first.get("label") or "unknown")
+    return "unknown"
+
+
+def _topk_summary(topk: Any) -> str:
+    if not isinstance(topk, list) or not topk:
+        return "--"
+    parts = []
+    for candidate in topk[:3]:
+        if not isinstance(candidate, dict):
+            continue
+        label = _first_text(candidate.get("raw_label"), candidate.get("label"), "unknown")
+        score = _to_float(candidate.get("score"))
+        parts.append(f"{label} {score * 100:.0f}%" if score is not None else label)
+    return " / ".join(parts) if parts else "--"
+
+
+def _diagnostics_summary(diagnostics: Any) -> str:
+    if not isinstance(diagnostics, dict) or not diagnostics:
+        return "--"
+    parts = []
+    valid = _to_int(diagnostics.get("valid_pose_frames"))
+    total = _to_int(diagnostics.get("total_pose_frames"))
+    if valid is not None and total is not None:
+        parts.append(f"帧 {valid}/{total}")
+    ratio = _to_float(diagnostics.get("effective_pose_ratio"))
+    if ratio is not None:
+        parts.append(f"pose {ratio * 100:.0f}%")
+    margin = _to_float(diagnostics.get("top1_top2_margin"))
+    if margin is not None:
+        parts.append(f"margin {margin:.2f}")
+    entropy = _to_float(diagnostics.get("entropy"))
+    if entropy is not None:
+        parts.append(f"entropy {entropy:.2f}")
+    coordinate_mode = _first_text(diagnostics.get("coordinate_mode"))
+    if coordinate_mode:
+        parts.append(coordinate_mode)
+    return " · ".join(parts) if parts else "--"
 
 
 def _tech_category_id(label: str) -> str:
@@ -2123,11 +2437,71 @@ def _landing_zone(
     y = _to_float(observation.get("y"))
     if x is None or y is None:
         return None
-    return locate_court_point(
-        [x, y],
-        court_info=court.get("court_info"),
-        grid_points=court.get("grid_points"),
-    )
+    return locate_court_payload_point([x, y], court)
+
+
+def _landing_proxy_payload(shot: dict[str, Any]) -> dict[str, Any]:
+    proxy = shot.get("landing_proxy")
+    return proxy if isinstance(proxy, dict) else {}
+
+
+def _landing_proxy_is_ok(proxy: dict[str, Any]) -> bool:
+    return str(proxy.get("status") or "").lower() == "ok"
+
+
+def _landing_proxy_frame(proxy: dict[str, Any]) -> int | None:
+    return _to_int(proxy.get("frame_index"))
+
+
+def _landing_proxy_zone(proxy: dict[str, Any]) -> dict[str, Any] | None:
+    zone = proxy.get("zone")
+    return zone if isinstance(zone, dict) else None
+
+
+def _landing_proxy_label(proxy: dict[str, Any], zone: dict[str, Any] | None) -> str:
+    if not _landing_proxy_is_ok(proxy):
+        return "待接入"
+    if zone:
+        label = _first_text(zone.get("tactical_zone_label"), zone.get("zone_label"))
+        if label:
+            return label
+    pixel = _landing_proxy_pixel(proxy)
+    if pixel is None:
+        return "待接入"
+    return f"画面 {pixel[0]:.0f}, {pixel[1]:.0f}"
+
+
+def _landing_proxy_court_point(
+    proxy: dict[str, Any],
+    court: dict[str, Any],
+) -> dict[str, float] | None:
+    court_point = _dict_or_empty(proxy.get("court"))
+    x = _to_float(court_point.get("x"))
+    y = _to_float(court_point.get("y"))
+    if x is not None and y is not None:
+        return {
+            "x": round(_clamp(x * 100, 0, 100), 3),
+            "y": round(_clamp(y * 100, 0, 100), 3),
+        }
+    pixel = _landing_proxy_pixel(proxy)
+    if pixel is None:
+        return None
+    return _normalize_spatial_court_point(pixel, court)
+
+
+def _landing_proxy_pixel(proxy: dict[str, Any]) -> list[float] | None:
+    pixel = proxy.get("pixel")
+    if isinstance(pixel, dict):
+        x = _to_float(pixel.get("x"))
+        y = _to_float(pixel.get("y"))
+    elif isinstance(pixel, (list, tuple)) and len(pixel) >= 2:
+        x = _to_float(pixel[0])
+        y = _to_float(pixel[1])
+    else:
+        return None
+    if x is None or y is None:
+        return None
+    return [x, y]
 
 
 def _landing_label(observation: dict[str, Any] | None, zone: dict[str, Any] | None = None) -> str:
@@ -2341,13 +2715,28 @@ def _normalize_topk(action: dict[str, Any]) -> list[dict[str, Any]]:
     for row in rows:
         if not isinstance(row, dict):
             continue
-        normalized.append(
-            {
-                "label": row.get("label", "unknown"),
-                "score": row.get("score", row.get("confidence", 0.0)),
-            }
-        )
+        candidate = {
+            "label": row.get("label", "unknown"),
+            "score": row.get("score", row.get("confidence", 0.0)),
+        }
+        if row.get("raw_label"):
+            candidate["raw_label"] = row.get("raw_label")
+        normalized.append(candidate)
     return normalized
+
+
+def _action_diagnostics(action: dict[str, Any]) -> dict[str, Any]:
+    metadata = _dict_or_empty(action.get("metadata"))
+    diagnostics = metadata.get("diagnostics")
+    if not isinstance(diagnostics, dict):
+        diagnostics = action.get("diagnostics")
+    return diagnostics if isinstance(diagnostics, dict) else {}
+
+
+def _shot_landing_proxy(shot: dict[str, Any]) -> dict[str, Any]:
+    summary = _dict_or_empty(shot.get("summary"))
+    proxy = summary.get("landing_proxy")
+    return proxy if isinstance(proxy, dict) else {}
 
 
 def _gold_action_labels(action: dict[str, Any], shot: dict[str, Any]) -> dict[str, str]:

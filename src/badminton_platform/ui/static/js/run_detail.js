@@ -98,6 +98,7 @@ let overlayCache = {
   courtReference: null,
   courtObservations: [],
   eventProposals: [],
+  landingEvents: [],
   shuttleObservations: [],
   poseObservations: [],
   courtByFrame: new Map(),
@@ -800,12 +801,14 @@ function fetchOverlayWindow(startFrame, endFrame, requestKey) {
       const poseObservations = sortFrameRows(payload.pose_observations);
       const courtObservations = sortFrameRows(payload.court_observations);
       const eventProposals = sortFrameRows(payload.event_proposals);
+      const landingEvents = sortFrameRows(payload.landing_events);
       overlayCache = {
         startFrame,
         endFrame,
         courtReference: payload.court || null,
         courtObservations,
         eventProposals,
+        landingEvents,
         shuttleObservations,
         poseObservations,
         courtByFrame: buildFrameMap(courtObservations),
@@ -823,6 +826,7 @@ function fetchOverlayWindow(startFrame, endFrame, requestKey) {
         courtReference: null,
         courtObservations: [],
         eventProposals: [],
+        landingEvents: [],
         shuttleObservations: [],
         poseObservations: [],
         courtByFrame: new Map(),
@@ -1106,7 +1110,11 @@ function drawShuttleTrail(context, targetFrame, rect, sourceSize) {
     }
     const point = mapPoint([observation.x, observation.y], rect, sourceSize);
     if (point) {
-      points.push({ frameIndex, point });
+      points.push({
+        frameIndex,
+        point,
+        segmentId: normalizedSegmentId(observation.trajectory_segment_id),
+      });
     }
   }
 
@@ -1115,6 +1123,9 @@ function drawShuttleTrail(context, targetFrame, rect, sourceSize) {
   for (let index = 1; index < points.length; index += 1) {
     const previous = points[index - 1];
     const current = points[index];
+    if (!sameTrajectorySegment(previous, current)) {
+      continue;
+    }
     const alpha = trailAlpha(targetFrame, current.frameIndex, 0.18, 0.76);
     context.beginPath();
     context.moveTo(previous.point.x, previous.point.y);
@@ -1133,6 +1144,18 @@ function drawShuttleTrail(context, targetFrame, rect, sourceSize) {
     context.fillStyle = `rgb(242 201 76 / ${alpha})`;
     context.fill();
   });
+}
+
+function normalizedSegmentId(value) {
+  if (value === null || value === undefined || value === "") {
+    return "";
+  }
+  const number = Number(value);
+  return Number.isFinite(number) ? String(value) : "";
+}
+
+function sameTrajectorySegment(previous, current) {
+  return !previous.segmentId || !current.segmentId || previous.segmentId === current.segmentId;
 }
 
 function drawHitMarkers(context, targetFrame, rect, sourceSize) {
@@ -1204,11 +1227,10 @@ function shuttlePointAtFrame(frame, rect, sourceSize, toleranceFrames) {
 }
 
 function drawLandingMarker(context, targetFrame, rect, sourceSize) {
-  const observation = nearestCachedObservation(overlayCache.shuttleByFrame, targetFrame, 12);
-  if (!isVisibleShuttle(observation)) {
-    return;
-  }
-  const point = mapPoint([observation.x, observation.y], rect, sourceSize);
+  const event = currentLandingEvent(targetFrame);
+  const point = event
+    ? landingEventPoint(event, rect, sourceSize)
+    : fallbackLandingPoint(targetFrame, rect, sourceSize);
   if (!point) {
     return;
   }
@@ -1219,6 +1241,41 @@ function drawLandingMarker(context, targetFrame, rect, sourceSize) {
   context.arc(point.x, point.y, 20, 0, Math.PI * 2);
   context.stroke();
   context.restore();
+}
+
+function currentLandingEvent(targetFrame) {
+  const toleranceFrames = Math.max(12, overlayWindowBeforeFrames + overlayWindowAfterFrames);
+  let selected = null;
+  let selectedFrame = -Infinity;
+  overlayCache.landingEvents.forEach((event) => {
+    const frameIndex = Number(event.frame_index ?? event.hit_frame);
+    if (!Number.isFinite(frameIndex) || frameIndex > targetFrame) {
+      return;
+    }
+    if (targetFrame - frameIndex > toleranceFrames || frameIndex < selectedFrame) {
+      return;
+    }
+    selected = event;
+    selectedFrame = frameIndex;
+  });
+  return selected;
+}
+
+function landingEventPoint(event, rect, sourceSize) {
+  const x = Number(event.x);
+  const y = Number(event.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    return null;
+  }
+  return mapPoint([x, y], rect, sourceSize);
+}
+
+function fallbackLandingPoint(targetFrame, rect, sourceSize) {
+  const observation = nearestCachedObservation(overlayCache.shuttleByFrame, targetFrame, 12);
+  if (!isVisibleShuttle(observation)) {
+    return null;
+  }
+  return mapPoint([observation.x, observation.y], rect, sourceSize);
 }
 
 function drawSkeleton(context, targetFrame, rect, fallbackSourceSize) {

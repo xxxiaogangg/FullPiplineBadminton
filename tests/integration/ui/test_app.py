@@ -245,7 +245,9 @@ def test_runs_pages_and_status(tmp_path: Path) -> None:
     assert "技术分布" in detail_response.text
     assert "回合时间轴" in detail_response.text
     assert "吊球" in detail_response.text
-    assert "算法 吊球" in detail_response.text
+    assert "聚合 吊球" in detail_response.text
+    assert "24类 drop" in detail_response.text
+    assert "drop 60%" in detail_response.text
     assert "标注 overhead_clear / clear" in detail_response.text
     assert 'id="settings-toggle"' in detail_response.text
     assert 'id="settings-popover"' in detail_response.text
@@ -317,6 +319,10 @@ def test_runs_pages_and_status(tmp_path: Path) -> None:
     assert len(overlay_payload["court"]["grid_lines"]) == 12
     assert overlay_payload["event_proposals"][0]["event_type"] == "hit_candidate"
     assert overlay_payload["pose_observations"][0]["instances"][0]["role"] == "top"
+    assert overlay_payload["landing_events"][0]["source"] == "shuttle_fallback"
+    assert overlay_payload["landing_events"][0]["shot_id"] == "shot_001"
+    assert overlay_payload["landing_events"][0]["x"] == 321.0
+    assert overlay_payload["landing_events"][0]["y"] == 181.0
 
     later_overlay_response = client.get("/runs/sample_run/overlay-data?start_frame=70&end_frame=90")
     assert later_overlay_response.status_code == 200
@@ -327,6 +333,7 @@ def test_runs_pages_and_status(tmp_path: Path) -> None:
     assert [row["frame_index"] for row in later_overlay_payload["event_proposals"]] == [80]
     assert later_overlay_payload["event_proposals"][0]["x"] == 100.0
     assert later_overlay_payload["event_proposals"][0]["y"] == 120.0
+    assert later_overlay_payload["landing_events"] == []
 
 
 def test_run_detail_marks_missing_court_as_uncalibrated(tmp_path: Path) -> None:

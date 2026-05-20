@@ -1,0 +1,23 @@
+pipeline:
+  name: tracknet_v3_bwf
+  mode: bwf_annotation
+  rally_limit: 10
+  include_serves: true
+  shot_window_before_frames: 12
+  shot_window_after_frames: 12
+  shuttle_tracker: tracknet_v3
+  clip_manifest: tests/fixtures/media/real_rallies/metadata.json
+  tracknet_v3:
+    model_source: internal
+    checkpoint: models/experiments/tracknet_full_20260519/v3/phase2_medium_20260519_232158/TrackNet_best.pt
+    inpaintnet_checkpoint: ""
+    device: auto
+    threshold: 0.5
+    top_k: 5
+    nms_radius: 8
+    seq_len: 8
+    bg_mode: subtract
+    median_strategy: window
+    eval_mode: weight
+    input_size: [512, 288]
+    batch_size: 16

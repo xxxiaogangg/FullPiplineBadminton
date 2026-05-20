@@ -6,12 +6,14 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
+from badminton_platform.adapters.haoge_court_zones import normalize_court_point
 from badminton_platform.contracts import FrameObservation
 
 
 METHOD_ID = "pose_temporal_ema_v0"
 DEFAULT_ROLES = ("top", "bottom")
 COURT_FILTER_OVERRIDE_SCORE_SCALE = 0.9
+HALF_COURT_NET_MARGIN_RATIO = 0.08
 
 
 @dataclass(frozen=True)
@@ -32,10 +34,20 @@ class TrackBuildResult:
 @dataclass(frozen=True)
 class RoleSelection:
     instance: dict[str, Any] | None
+    candidate_key: str | None = None
+    score: float = 0.0
     low_role_confidence_skipped: int = 0
     court_filtered_skipped: int = 0
     block_frame: bool = False
     suppress_original: bool = False
+
+
+@dataclass(frozen=True)
+class CandidateScore:
+    candidate_key: str
+    instance: dict[str, Any]
+    score: float
+    role_confidence: float
 
 
 @dataclass(frozen=True)
@@ -71,11 +83,18 @@ def run_pose_temporal_smoother(
             state["features"].setdefault("pose_coco17_raw", deepcopy(pose))
 
     track_build = _role_instances(states, cfg)
-    role_instances = track_build.tracks
-    interpolated_count, interpolation_stats = _interpolate_short_gaps(role_instances, states, track_build.blocked_frames, cfg)
-    smoothed, smoothing_stats = _ema_tracks(role_instances, track_build.blocked_frames, cfg)
-    updated_by_frame, smoothed_instances, smoothed_observations = _apply_smoothed_instances(
+    selected_role_instances = track_build.tracks
+    display_role_instances = deepcopy(selected_role_instances)
+    interpolated_count, interpolation_stats = _interpolate_short_gaps(
+        display_role_instances,
         states,
+        track_build.blocked_frames,
+        cfg,
+    )
+    smoothed, smoothing_stats = _ema_tracks(display_role_instances, track_build.blocked_frames, cfg)
+    updated_by_frame, selected_instances, selected_observations, smoothed_instances, smoothed_observations = _apply_pose_layers(
+        states,
+        selected_role_instances,
         smoothed,
         templates[0],
         cfg,
@@ -92,6 +111,8 @@ def run_pose_temporal_smoother(
             segment_resets=interpolation_stats.segment_resets + smoothing_stats.segment_resets,
             low_role_confidence_skipped=track_build.low_role_confidence_skipped,
             court_filtered_skipped=track_build.court_filtered_skipped,
+            selected_observations=selected_observations,
+            selected_instances=selected_instances,
         ),
     )
 
@@ -124,6 +145,10 @@ def _config(config: dict[str, Any] | None) -> dict[str, Any]:
             config.get("court_filter_continuity_override_margin_ratio", 0.08),
             "court_filter_continuity_override_margin_ratio",
         ),
+        "half_court_margin_ratio": _non_negative_float(
+            config.get("half_court_margin_ratio", HALF_COURT_NET_MARGIN_RATIO),
+            "half_court_margin_ratio",
+        ),
         "continuity_weight": _probability(config.get("continuity_weight", 0.65), "continuity_weight"),
         "roles": tuple(roles),
     }
@@ -150,15 +175,15 @@ def _role_instances(states: dict[int, dict[str, Any]], config: dict[str, Any]) -
         if not isinstance(instances, list):
             continue
         observation = state["observation"]
-        for role in roles:
-            selection = _best_role_instance(
-                instances,
-                role,
-                observation.court,
-                previous_by_role.get(role),
-                frame_index,
-                config,
-            )
+        selections = _select_role_instances(
+            instances,
+            roles,
+            observation.court,
+            previous_by_role,
+            frame_index,
+            config,
+        )
+        for role, selection in selections.items():
             low_role_confidence_skipped += selection.low_role_confidence_skipped
             court_filtered_skipped += selection.court_filtered_skipped
             if selection.block_frame:
@@ -177,27 +202,94 @@ def _role_instances(states: dict[int, dict[str, Any]], config: dict[str, Any]) -
     )
 
 
-def _best_role_instance(
+def _select_role_instances(
+    instances: list[Any],
+    roles: tuple[str, ...],
+    court: dict[str, Any] | None,
+    previous_by_role: dict[str, tuple[int, dict[str, Any]]],
+    frame_index: int,
+    config: dict[str, Any],
+) -> dict[str, RoleSelection]:
+    selections: dict[str, RoleSelection] = {}
+    scored_by_role: dict[str, list[CandidateScore]] = {}
+    for role in roles:
+        scored, low_skipped, court_skipped = _scored_role_candidates(
+            instances,
+            role,
+            court,
+            previous_by_role.get(role),
+            frame_index,
+            config,
+        )
+        scored_by_role[role] = scored
+        selections[role] = RoleSelection(
+            instance=None,
+            low_role_confidence_skipped=low_skipped,
+            court_filtered_skipped=court_skipped,
+            block_frame=low_skipped > 0 and court_skipped == 0 and not scored,
+            suppress_original=court_skipped > 0 and not scored,
+        )
+
+    if len(roles) == 2:
+        left_role, right_role = roles
+        best_pair: tuple[float, CandidateScore | None, CandidateScore | None] | None = None
+        left_options: list[CandidateScore | None] = [None, *scored_by_role[left_role]]
+        right_options: list[CandidateScore | None] = [None, *scored_by_role[right_role]]
+        for left in left_options:
+            for right in right_options:
+                if left is None and right is None:
+                    continue
+                if left is not None and right is not None and left.candidate_key == right.candidate_key:
+                    continue
+                score = (left.score if left is not None else 0.0) + (right.score if right is not None else 0.0)
+                tie_break = (
+                    (left.role_confidence if left is not None else 0.0)
+                    + (right.role_confidence if right is not None else 0.0)
+                ) / 1000.0
+                combined = score + tie_break
+                if best_pair is None or combined > best_pair[0]:
+                    best_pair = (combined, left, right)
+        if best_pair is not None:
+            _, left, right = best_pair
+            if left is not None:
+                selections[left_role] = _selection_from_candidate(left, selections[left_role])
+            if right is not None:
+                selections[right_role] = _selection_from_candidate(right, selections[right_role])
+        return selections
+
+    used_keys: set[str] = set()
+    for role in roles:
+        for candidate in scored_by_role[role]:
+            if candidate.candidate_key in used_keys:
+                continue
+            used_keys.add(candidate.candidate_key)
+            selections[role] = _selection_from_candidate(candidate, selections[role])
+            break
+    return selections
+
+
+def _scored_role_candidates(
     instances: list[Any],
     role: str,
     court: dict[str, Any] | None,
     previous: tuple[int, dict[str, Any]] | None,
     frame_index: int,
     config: dict[str, Any],
-) -> RoleSelection:
-    candidates = [item for item in instances if isinstance(item, dict) and item.get("role") == role]
-    if not candidates:
-        return RoleSelection(instance=None)
-
-    scored: list[tuple[float, float, dict[str, Any]]] = []
+) -> tuple[list[CandidateScore], int, int]:
+    scored: list[CandidateScore] = []
     low_role_confidence_skipped = 0
     court_filtered_skipped = 0
-    for candidate in candidates:
+    for index, candidate in enumerate(instances):
+        if not isinstance(candidate, dict):
+            continue
+        if not _should_evaluate_candidate_for_role(candidate, role, court):
+            continue
+        candidate_key = str(candidate.get("candidate_id") or f"frame_candidate_{index}")
         court_filter = _court_filter(candidate, court, config)
         if _is_low_role_confidence(candidate, config["min_role_confidence"]):
             low_role_confidence_skipped += 1
             continue
-        track_score, components = _candidate_track_score(candidate, previous, frame_index, config)
+        track_score, components = _candidate_track_score(candidate, role, court, previous, frame_index, config)
         if court_filter["reject"]:
             if not _can_override_court_filter(components, court_filter, config):
                 court_filtered_skipped += 1
@@ -208,6 +300,10 @@ def _best_role_instance(
         else:
             components = {**components, "court_filter_override": False}
         instance = deepcopy(candidate)
+        instance["role"] = role
+        instance.setdefault("candidate_id", candidate_key)
+        if candidate.get("role") != role and candidate.get("role") is not None:
+            instance["source_role"] = candidate.get("role")
         instance["court_filter_status"] = court_filter["status"]
         instance["track_score"] = track_score
         instance["track_score_components"] = components
@@ -216,43 +312,138 @@ def _best_role_instance(
         if court_filter.get("outside_distance_ratio") is not None:
             instance["court_filter_outside_distance_px"] = court_filter["outside_distance_px"]
             instance["court_filter_outside_distance_ratio"] = court_filter["outside_distance_ratio"]
-        scored.append((track_score, components["role_confidence"], instance))
-
-    if scored:
-        _, _, instance = max(scored, key=lambda item: (item[0], item[1]))
-        return RoleSelection(
-            instance=instance,
-            low_role_confidence_skipped=low_role_confidence_skipped,
-            court_filtered_skipped=court_filtered_skipped,
+        scored.append(
+            CandidateScore(
+                candidate_key=candidate_key,
+                instance=instance,
+                score=track_score,
+                role_confidence=components["role_confidence"],
+            )
         )
+    scored.sort(key=lambda item: (item.score, item.role_confidence), reverse=True)
+    return scored, low_role_confidence_skipped, court_filtered_skipped
+
+
+def _should_evaluate_candidate_for_role(candidate: dict[str, Any], role: str, court: dict[str, Any] | None) -> bool:
+    hint = candidate.get("role")
+    if hint not in DEFAULT_ROLES or hint == role:
+        return True
+    if not isinstance(court, dict):
+        return False
+    return candidate.get("role_assignment") == "image_half_candidate"
+
+
+def _selection_from_candidate(candidate: CandidateScore, base: RoleSelection) -> RoleSelection:
     return RoleSelection(
-        instance=None,
-        low_role_confidence_skipped=low_role_confidence_skipped,
-        court_filtered_skipped=court_filtered_skipped,
-        block_frame=low_role_confidence_skipped > 0 and court_filtered_skipped == 0,
-        suppress_original=court_filtered_skipped > 0,
+        instance=candidate.instance,
+        candidate_key=candidate.candidate_key,
+        score=candidate.score,
+        low_role_confidence_skipped=base.low_role_confidence_skipped,
+        court_filtered_skipped=base.court_filtered_skipped,
     )
 
 
 def _candidate_track_score(
     instance: dict[str, Any],
+    role: str,
+    court: dict[str, Any] | None,
     previous: tuple[int, dict[str, Any]] | None,
     frame_index: int,
     config: dict[str, Any],
 ) -> tuple[float, dict[str, Any]]:
-    role_confidence = _role_confidence_score(instance)
+    quality_score = _candidate_quality_score(instance)
+    half_court_score, half_court_status = _half_court_score(instance, role, court, config)
+    role_hint_score = _role_hint_score(instance, role)
+    role_confidence = _clamp01(0.55 * half_court_score + 0.25 * role_hint_score + 0.20 * _role_confidence_score(instance))
+    selection_score = _clamp01(0.65 * quality_score + 0.35 * role_confidence)
     continuity = _continuity_components(instance, previous, frame_index, config)
     if continuity["status"] in {"no_previous", "stale_previous"}:
-        score = role_confidence
+        score = selection_score
     else:
         weight = config["continuity_weight"]
-        score = (1.0 - weight) * role_confidence + weight * continuity["continuity_score"]
+        score = (1.0 - weight) * selection_score + weight * continuity["continuity_score"]
     score = _clamp01(score)
     components = {
+        "quality_score": quality_score,
+        "selection_score": selection_score,
         "role_confidence": role_confidence,
+        "role_hint_score": role_hint_score,
+        "half_court_score": half_court_score,
+        "half_court_status": half_court_status,
         **continuity,
     }
     return score, components
+
+
+def _candidate_quality_score(instance: dict[str, Any]) -> float:
+    bbox_score = _clamp01(_number(instance.get("bbox_score"), default=0.0))
+    confidence = _clamp01(_number(instance.get("confidence"), default=0.0))
+    keypoint_score = _keypoint_mean_score(instance.get("scores"))
+    if keypoint_score is None:
+        keypoint_score = confidence
+    return _clamp01(0.4 * bbox_score + 0.4 * confidence + 0.2 * keypoint_score)
+
+
+def _keypoint_mean_score(scores: Any) -> float | None:
+    if not isinstance(scores, Sequence) or isinstance(scores, (str, bytes)):
+        return None
+    values = [_number(value, default=math.nan) for value in scores]
+    values = [value for value in values if math.isfinite(value)]
+    if not values:
+        return None
+    return _clamp01(sum(values) / len(values))
+
+
+def _half_court_score(
+    instance: dict[str, Any],
+    role: str,
+    court: dict[str, Any] | None,
+    config: dict[str, Any],
+) -> tuple[float, str]:
+    normalized = _normalized_reference_point(instance, court)
+    if normalized is None:
+        return _role_hint_score(instance, role), "missing_court_point"
+    y = normalized["y"]
+    margin = max(config["half_court_margin_ratio"], 1e-6)
+    if role == "top":
+        if y <= 0.5:
+            return 1.0, "top_half"
+        return _clamp01(1.0 - (y - 0.5) / margin) * 0.5, "bottom_half_near_net" if y <= 0.5 + margin else "bottom_half"
+    if role == "bottom":
+        if y >= 0.5:
+            return 1.0, "bottom_half"
+        return _clamp01(1.0 - (0.5 - y) / margin) * 0.5, "top_half_near_net" if y >= 0.5 - margin else "top_half"
+    return 0.5, "unsupported_role"
+
+
+def _normalized_reference_point(instance: dict[str, Any], court: dict[str, Any] | None) -> dict[str, float] | None:
+    if not isinstance(court, dict):
+        return None
+    points = _instance_reference_points(instance)
+    for name in ("foot_point", "bbox_center"):
+        point = points.get(name)
+        if point is None:
+            continue
+        normalized = normalize_court_point(
+            point,
+            court_info=court.get("court_info"),
+            grid_points=court.get("grid_points"),
+        )
+        if normalized is not None:
+            x = _number(normalized.get("x"), default=math.nan)
+            y = _number(normalized.get("y"), default=math.nan)
+            if math.isfinite(x) and math.isfinite(y):
+                return {"x": _clamp01(x), "y": _clamp01(y)}
+    return None
+
+
+def _role_hint_score(instance: dict[str, Any], role: str) -> float:
+    hint = instance.get("role")
+    if hint == role:
+        return 1.0
+    if hint in {None, "", "candidate", "middle", "unknown"}:
+        return 0.5
+    return 0.1
 
 
 def _continuity_components(
@@ -584,55 +775,95 @@ def _ema_tracks(
     return by_frame, SmoothingStats(rejected_track_links=rejected_links, segment_resets=segment_resets)
 
 
-def _apply_smoothed_instances(
+def _apply_pose_layers(
     states: dict[int, dict[str, Any]],
+    selected_tracks: dict[str, dict[int, dict[str, Any]]],
     smoothed: dict[int, dict[str, dict[str, Any]]],
     template: dict[str, Any],
     config: dict[str, Any],
     suppressed_frames: dict[str, set[int]],
-) -> tuple[dict[int, FrameObservation], int, int]:
+) -> tuple[dict[int, FrameObservation], int, int, int, int]:
     updated: dict[int, FrameObservation] = {}
+    selected_instances = 0
+    selected_frames: set[int] = set()
     smoothed_instances = 0
     smoothed_frames: set[int] = set()
     suppressed_by_frame: dict[int, set[str]] = {}
     for role, frames in suppressed_frames.items():
         for frame_index in frames:
             suppressed_by_frame.setdefault(frame_index, set()).add(role)
-    for frame_index in sorted(set(smoothed) | set(suppressed_by_frame)):
-        role_rows = smoothed.get(frame_index, {})
+
+    selected_by_frame: dict[int, dict[str, dict[str, Any]]] = {}
+    for role, frames in selected_tracks.items():
+        for frame_index, instance in frames.items():
+            selected_by_frame.setdefault(frame_index, {})[role] = instance
+
+    raw_pose_frames = {
+        frame_index for frame_index, state in states.items() if isinstance(state.get("pose"), dict)
+    }
+    frames_to_update = raw_pose_frames | set(selected_by_frame) | set(smoothed) | set(suppressed_by_frame)
+    for frame_index in sorted(frames_to_update):
+        selected_rows = selected_by_frame.get(frame_index, {})
+        smoothed_rows = smoothed.get(frame_index, {})
         state = states.get(frame_index)
         if state is None:
             continue
-        base_pose = deepcopy(state["pose"]) if isinstance(state["pose"], dict) else _empty_pose(template)
-        instances = base_pose.get("instances", [])
-        if not isinstance(instances, list):
-            instances = []
-        replaced_roles = set(role_rows)
-        removed_roles = replaced_roles | suppressed_by_frame.get(frame_index, set())
-        kept = [
-            deepcopy(item)
-            for item in instances
-            if not (isinstance(item, dict) and item.get("role") in removed_roles)
+        selected_pose = _empty_pose(template)
+        selected_instances_for_frame = [
+            deepcopy(selected_rows[role]) for role in config["roles"] if role in selected_rows
         ]
-        updated_instances = [*kept, *[deepcopy(role_rows[role]) for role in config["roles"] if role in role_rows]]
-        base_pose["instances"] = updated_instances
-        base_pose["temporal_smoothing"] = {
+        selected_pose["instances"] = selected_instances_for_frame
+        selected_pose["selection"] = {
+            "source": METHOD_ID,
+            "roles": list(config["roles"]),
+        }
+
+        smoothed_pose = _empty_pose(template)
+        smoothed_instances_for_frame = [
+            deepcopy(smoothed_rows[role]) for role in config["roles"] if role in smoothed_rows
+        ]
+        smoothed_pose["instances"] = smoothed_instances_for_frame
+        smoothed_pose["temporal_smoothing"] = {
             "source": METHOD_ID,
             "alpha": config["alpha"],
             "max_gap_frames": config["max_gap_frames"],
         }
+
         features = dict(state["features"])
-        features["pose_coco17"] = base_pose
-        updated[frame_index] = state["observation"].model_copy(update={"features": features})
-        smoothed_instances += len(role_rows)
-        if role_rows:
+        if isinstance(state["pose"], dict):
+            features["pose_coco17_raw"] = deepcopy(state["pose"])
+        features["pose_coco17"] = selected_pose
+        features["pose_coco17_smoothed"] = smoothed_pose
+        player_boxes = _player_boxes_from_instances(selected_instances_for_frame)
+        updated[frame_index] = state["observation"].model_copy(update={"features": features, "player_boxes": player_boxes})
+        selected_instances += len(selected_rows)
+        smoothed_instances += len(smoothed_rows)
+        if selected_rows:
+            selected_frames.add(frame_index)
+        if smoothed_rows:
             smoothed_frames.add(frame_index)
     for frame_index, state in states.items():
         if frame_index in updated:
             continue
         if state["features"] != state["observation"].features:
             updated[frame_index] = state["observation"].model_copy(update={"features": state["features"]})
-    return updated, smoothed_instances, len(smoothed_frames)
+    return updated, selected_instances, len(selected_frames), smoothed_instances, len(smoothed_frames)
+
+
+def _player_boxes_from_instances(instances: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for instance in instances:
+        bbox = instance.get("bbox")
+        if not isinstance(bbox, list):
+            continue
+        rows.append(
+            {
+                "role": instance.get("role"),
+                "bbox": deepcopy(bbox),
+                "confidence": _number(instance.get("bbox_score"), default=_number(instance.get("confidence"), default=0.0)),
+            }
+        )
+    return rows
 
 
 def _empty_pose(template: dict[str, Any]) -> dict[str, Any]:
@@ -815,9 +1046,13 @@ def _summary(
     segment_resets: int = 0,
     low_role_confidence_skipped: int = 0,
     court_filtered_skipped: int = 0,
+    selected_observations: int = 0,
+    selected_instances: int = 0,
 ) -> dict[str, Any]:
     return {
         "pose_temporal_smoother": METHOD_ID,
+        "pose_selected_observations": selected_observations,
+        "pose_selected_instances": selected_instances,
         "pose_smoothed_observations": smoothed_observations,
         "pose_smoothed_instances": smoothed_instances,
         "pose_interpolated_instances": interpolated_instances,

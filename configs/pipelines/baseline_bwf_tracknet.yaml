@@ -8,8 +8,8 @@ pipeline:
   shuttle_tracker: tracknet_v2
   clip_manifest: tests/fixtures/media/real_rallies/metadata.json
   tracknet_v2:
-    root: ../TrackNetV2
-    checkpoint: ../TrackNetV2/outputs_byself/checkpoints/best_model.pth
+    root: third_party/tracknet_v2
+    checkpoint: models/tracknet_v2/best_model.pth
     device: auto
     threshold: 0.5
     input_size: [512, 288]

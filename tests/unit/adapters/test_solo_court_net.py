@@ -6,7 +6,12 @@ from typing import Any
 import pytest
 
 from badminton_platform.adapters import solo_court_net
-from badminton_platform.adapters.solo_court_net import SoloDetectors, run_solo_court_net, sample_frames_for_detection
+from badminton_platform.adapters.solo_court_net import (
+    SoloDetectors,
+    run_solo_court_net,
+    sample_first_n_frames,
+    sample_frames_for_detection,
+)
 from badminton_platform.contracts import FrameObservation, Provenance
 
 
@@ -35,6 +40,10 @@ def test_solo_court_net_populates_court_from_observation_median(monkeypatch):
         assert observation.court["schema"] == "solo_court_net_v0"
         assert observation.court["source"] == "solo_court_net_v0"
         assert observation.court["method"] == "solo_court_net_v0"
+        assert observation.court["court_reference_id"].startswith("court_ref_")
+        assert observation.court["confidence"] == 1.0
+        assert observation.court["homography_confidence"] == 1.0
+        assert len(observation.court["homography"]) == 3
         assert observation.court["court_info"][0] == [100.0, 100.0]
         assert observation.court["net_info"] == [
             [140.0, 340.0],
@@ -72,6 +81,73 @@ def test_sample_offsets_use_first_rally_and_select_consensus_detection(monkeypat
     assert result.summary["court_detector_frame"] == 110
     assert result.observations[0].court is not None
     assert result.observations[0].court["court_info"][0] == [100.0, 100.0]
+
+
+def test_first_n_strategy_reads_local_frames_and_averages_consensus(monkeypatch):
+    detections = {frame: _detection(x_shift=float(frame)) for frame in range(10)}
+    read_frames: list[int] = []
+    _patch_fake_runtime(monkeypatch, detections, read_frames)
+    observations = [_observation(100), _observation(110), _observation(120)]
+    rallies = [_Rally(start_frame=1000, end_frame=1200)]
+
+    result = run_solo_court_net(
+        "input.mp4",
+        observations,
+        {"frame_count": 2000, "height": 720, "width": 1280},
+        {"reference_strategy": "first_n", "reference_frame_count": 10},
+        rallies,
+    )
+
+    court = result.observations[0].court
+    assert read_frames == list(range(10))
+    assert result.summary["court_detector_sample_frames"] == list(range(10))
+    assert result.summary["court_detector_success_frames"] == list(range(10))
+    assert result.summary["court_detector_reference_strategy"] == "first_n"
+    assert result.summary["court_detector_detection_count"] == 10
+    assert result.summary["court_detector_court_reference_id"].startswith("court_ref_")
+    assert court is not None
+    assert court["reference_strategy"] == "first_n"
+    assert court["sample_frames"] == list(range(10))
+    assert court["success_frames"] == list(range(10))
+    assert court["rejected_frames"] == []
+    assert court["rejection_threshold"] == 25.0
+    assert court["court_info"][0] == [104.5, 100.0]
+    assert court["net_info"][0] == [144.5, 340.0]
+    assert court["detection_count"] == 10
+    assert court["consensus_detection_count"] == 10
+    assert 0.9 <= court["confidence"] <= 1.0
+    assert court["homography_confidence"] == court["confidence"]
+    assert len(court["homography"]) == 3
+    assert court["provenance"]["config"]["reference_frame_count"] == 10
+
+
+def test_first_n_strategy_rejects_outlier_before_consensus_mean(monkeypatch):
+    detections = {frame: _detection(x_shift=float(frame)) for frame in range(9)}
+    detections[9] = _detection(x_shift=400.0)
+    read_frames: list[int] = []
+    _patch_fake_runtime(monkeypatch, detections, read_frames)
+    observations = [_observation(100), _observation(110), _observation(120)]
+
+    result = run_solo_court_net(
+        "input.mp4",
+        observations,
+        {"frame_count": 2000, "height": 720, "width": 1280},
+        {"reference_strategy": "first_n", "reference_frame_count": 10},
+    )
+
+    court = result.observations[0].court
+    assert read_frames == list(range(10))
+    assert court is not None
+    assert court["court_info"][0] == [104.0, 100.0]
+    assert court["net_info"][0] == [144.0, 340.0]
+    assert court["success_frames"] == list(range(10))
+    assert court["rejected_frames"] == [9]
+    assert court["rejection_threshold"] == 25.0
+    assert court["detection_count"] == 10
+    assert court["consensus_detection_count"] == 9
+    assert result.summary["court_detector_rejected_frames"] == [9]
+    assert result.summary["court_detector_consensus_detection_count"] == 9
+    assert result.summary["court_detector_consensus_rms_px"] < 3.0
 
 
 def test_sample_video_override_reads_local_frames_and_reports_global_frames(monkeypatch):
@@ -230,6 +306,11 @@ def test_sample_frames_clamp_to_video_bounds():
     )
 
     assert frames == [0, 3, 5]
+
+
+def test_first_n_frames_clamp_to_video_bounds():
+    assert sample_first_n_frames({"frame_count": 6}, 10) == [0, 1, 2, 3, 4, 5]
+    assert sample_first_n_frames({"frame_count": 0}, 10) == []
 
 
 def _patch_fake_runtime(
