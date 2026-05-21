@@ -1,0 +1,18 @@
+split: holdout_v1
+schedule: short
+metric: macro_f1
+candidates:
+  - ctrgcn_baseline
+  - stgcnpp_coco17
+  - posec3d_coco17
+  - trajectory_calibrator
+  - bst_lite
+defaults:
+  epochs: 3
+  batch_size: 16
+  lr: 0.001
+  weight_decay: 0.0001
+  clip_len: 30
+  hidden_dim: 128
+  seed: 7
+

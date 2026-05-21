@@ -48,6 +48,17 @@ def test_ctrgcn_action_adapter_runs_model_on_hitter_role_pose(tmp_path, monkeypa
     assert result.failed_count == 0
     assert result.actions[0].top_k[0].label == "smash"
     assert result.actions[0].metadata["eval"]["gold_minor"] == "gold_minor"
+    diagnostics = result.actions[0].metadata["diagnostics"]
+    assert diagnostics["coordinate_mode"] == "normalized"
+    assert diagnostics["valid_pose_frames"] == 3
+    assert diagnostics["effective_pose_frames"] == 3
+    assert diagnostics["total_pose_frames"] == 3
+    assert diagnostics["effective_pose_ratio"] == 1.0
+    assert diagnostics["window_length_frames"] == 3
+    assert diagnostics["top_k_requested"] == 2
+    assert diagnostics["top_k_returned"] == 2
+    assert diagnostics["top1_top2_margin"] == pytest.approx(0.5)
+    assert diagnostics["entropy"] == pytest.approx(0.80181855)
 
 
 def test_ctrgcn_action_adapter_does_not_rescale_normalized_keypoints(tmp_path, monkeypatch):
@@ -79,6 +90,80 @@ def test_ctrgcn_action_adapter_does_not_rescale_normalized_keypoints(tmp_path, m
     assert calls["first_keypoint"] == pytest.approx([0.25, 0.5])
 
 
+def test_ctrgcn_action_adapter_reads_selected_pose_not_display_smoothed_pose(tmp_path, monkeypatch):
+    label_map = tmp_path / "labels.txt"
+    label_map.write_text("clear 0\nsmash 1\n", encoding="utf-8")
+    config_path = tmp_path / "ctrgcn.py"
+    checkpoint = tmp_path / "model.pth"
+    config_path.write_text("# config\n", encoding="utf-8")
+    checkpoint.write_bytes(b"checkpoint")
+    calls: dict[str, object] = {}
+    _install_fake_ctrgcn_runtime(monkeypatch, np.asarray([0.8, 0.2], dtype=np.float32), calls)
+    observation = _pose_observation(10, "top", keypoint=[10.0, 20.0])
+    observation.features["pose_coco17_smoothed"] = {
+        "schema": "coco17",
+        "image_shape": [720, 1280],
+        "instances": [
+            {
+                "role": "top",
+                "bbox": [0.0, 0.0, 10.0, 10.0],
+                "bbox_score": 0.9,
+                "keypoints": [[100.0, 200.0]] * 17,
+                "scores": [0.8] * 17,
+            }
+        ],
+    }
+
+    run_ctrgcn_coco17(
+        {
+            "pipeline": {
+                "player_role_map": {"An": "top"},
+                "ctrgcn_coco17": {
+                    "config": str(config_path),
+                    "checkpoint": str(checkpoint),
+                    "label_map": str(label_map),
+                    "device": "cpu",
+                },
+            }
+        },
+        [observation],
+        [_shot("shot_0001", 10, 10, "An")],
+    )
+
+    assert calls["first_keypoint"] == pytest.approx([10.0 / 1280.0, 20.0 / 720.0])
+
+
+def test_ctrgcn_action_adapter_supports_raw_pixel_coordinate_mode(tmp_path, monkeypatch):
+    label_map = tmp_path / "labels.txt"
+    label_map.write_text("clear 0\nsmash 1\n", encoding="utf-8")
+    config_path = tmp_path / "ctrgcn.py"
+    checkpoint = tmp_path / "model.pth"
+    config_path.write_text("# config\n", encoding="utf-8")
+    checkpoint.write_bytes(b"checkpoint")
+    calls: dict[str, object] = {}
+    _install_fake_ctrgcn_runtime(monkeypatch, np.asarray([0.4, 0.6], dtype=np.float32), calls)
+
+    result = run_ctrgcn_coco17(
+        {
+            "pipeline": {
+                "player_role_map": {"An": "top"},
+                "ctrgcn_coco17": {
+                    "config": str(config_path),
+                    "checkpoint": str(checkpoint),
+                    "label_map": str(label_map),
+                    "device": "cpu",
+                    "coordinate_mode": "raw_pixel",
+                },
+            }
+        },
+        [_pose_observation(10, "top", keypoint=[12.0, 24.0])],
+        [_shot("shot_0001", 10, 10, "An")],
+    )
+
+    assert calls["first_keypoint"] == pytest.approx([12.0, 24.0])
+    assert result.actions[0].metadata["diagnostics"]["coordinate_mode"] == "raw_pixel"
+
+
 def test_ctrgcn_action_adapter_returns_failed_action_without_pose(tmp_path):
     label_map = tmp_path / "labels.txt"
     label_map.write_text("clear 0\n", encoding="utf-8")
@@ -103,8 +188,43 @@ def test_ctrgcn_action_adapter_returns_failed_action_without_pose(tmp_path):
     assert result.failed_count == 1
     assert result.actions[0].status == "failed"
     assert result.actions[0].top_k == []
+    assert result.actions[0].metadata["diagnostics"] == {
+        "coordinate_mode": "normalized",
+        "valid_pose_frames": 0,
+        "effective_pose_frames": 0,
+        "total_pose_frames": 3,
+        "effective_pose_ratio": 0.0,
+        "window_length_frames": 3,
+        "top_k_requested": 5,
+        "top_k_returned": 0,
+        "entropy": None,
+        "top1_top2_margin": None,
+    }
     assert result.summary["action_top1_count"] == 0
     assert result.summary["action_top1_collapse_warning"] is False
+
+
+def test_ctrgcn_action_adapter_rejects_unknown_coordinate_mode(tmp_path):
+    label_map = tmp_path / "labels.txt"
+    label_map.write_text("clear 0\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="coordinate_mode"):
+        run_ctrgcn_coco17(
+            {
+                "pipeline": {
+                    "player_role_map": {"An": "top"},
+                    "ctrgcn_coco17": {
+                        "config": str(tmp_path / "ctrgcn.py"),
+                        "checkpoint": str(tmp_path / "model.pth"),
+                        "label_map": str(label_map),
+                        "device": "cpu",
+                        "coordinate_mode": "court",
+                    },
+                }
+            },
+            [],
+            [],
+        )
 
 
 def test_ctrgcn_action_adapter_rejects_missing_mmaction2_path_before_importing_mmaction(tmp_path):
@@ -181,6 +301,53 @@ def test_ctrgcn_action_adapter_reports_prediction_collapse(tmp_path, monkeypatch
     assert result.summary["action_top1_mean_confidence"] == pytest.approx(0.99)
     assert result.summary["action_top1_collapse_warning"] is True
     assert "action_warning" in result.summary
+
+
+def test_ctrgcn_action_adapter_can_apply_trajectory_fusion_rerank(tmp_path, monkeypatch):
+    label_map = tmp_path / "labels.txt"
+    label_map.write_text("正手搓放网前球 0\n正手推挑球 1\n", encoding="utf-8")
+    config_path = tmp_path / "ctrgcn.py"
+    checkpoint = tmp_path / "model.pth"
+    config_path.write_text("# config\n", encoding="utf-8")
+    checkpoint.write_bytes(b"checkpoint")
+    _install_fake_ctrgcn_runtime(monkeypatch, np.asarray([0.55, 0.45], dtype=np.float32), {})
+    shot = _shot("shot_0001", 10, 12, "An")
+    shot.summary["landing_proxy"] = {
+        "status": "ok",
+        "confidence": 0.8,
+        "court": {"x": 0.5, "y": 0.1},
+        "zone": {"depth": "back", "lane": "center", "half": "top", "zone_label": "top_back"},
+    }
+    observations = [_pose_observation(frame, "top") for frame in range(10, 13)]
+    for index, observation in enumerate(observations):
+        observation.shuttle = {
+            "visible": True,
+            "xy": [120.0 + index * 20.0, 130.0 + index * 20.0],
+            "confidence": 0.9,
+            "image_shape": [720, 1280],
+        }
+
+    result = run_ctrgcn_coco17(
+        {
+            "pipeline": {
+                "player_role_map": {"An": "top"},
+                "ctrgcn_coco17": {
+                    "config": str(config_path),
+                    "checkpoint": str(checkpoint),
+                    "label_map": str(label_map),
+                    "device": "cpu",
+                    "trajectory_fusion": {"enabled": True, "allow_style_top1_change": True},
+                },
+            }
+        },
+        observations,
+        [shot],
+    )
+
+    action = result.actions[0]
+    assert action.top_k[0].label == "正手推挑球"
+    assert action.metadata["trajectory_fusion"]["changed_top1"] is True
+    assert action.provenance.config["trajectory_fusion"]["enabled"] is True
 
 
 def _install_fake_ctrgcn_runtime(monkeypatch, scores: np.ndarray, calls: dict[str, object]) -> None:

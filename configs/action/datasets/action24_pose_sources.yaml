@@ -1,0 +1,18 @@
+experiment_root: models/experiments/action_24class_scale/20260520_scale_01/pose_sources
+num_classes: 24
+label_map: configs/action/ctrgcn_coco17/label_map_minor_group24.txt
+sources:
+  existing_coco17_dataset:
+    status: ready
+    train_pkl: models/experiments/action_24class_scale/20260520_scale_01/pose_sources/existing_coco17_dataset/badminton_train.pkl
+    val_pkl: models/experiments/action_24class_scale/20260520_scale_01/pose_sources/existing_coco17_dataset/badminton_val.pkl
+    schema: mmaction_pose_coco17_group24
+  rtmpose_l_coco17:
+    status: not_generated
+    schema: coco17
+    manifest: models/experiments/action_24class_scale/20260520_scale_01/pose_sources/rtmpose_l_coco17/feature_manifest.json
+  vitpose_h_coco17:
+    status: smoke_required
+    schema: coco17
+    config: configs/pose/vitpose_coco17.yaml
+    manifest: models/experiments/action_24class_scale/20260520_scale_01/pose_sources/vitpose_h_coco17/feature_manifest.json

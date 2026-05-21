@@ -1,0 +1,14 @@
+split: holdout_v1
+schedule: long
+metric: macro_f1
+selection_from_short: 3
+defaults:
+  epochs: 20
+  batch_size: 16
+  lr: 0.0005
+  weight_decay: 0.0001
+  clip_len: 30
+  hidden_dim: 192
+  seed: 7
+notes: "Run only for the best 2-3 short-schedule candidates after ACTION_DATA_READY is available."
+

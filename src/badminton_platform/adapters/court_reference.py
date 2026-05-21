@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from badminton_platform.adapters.haoge_court_zones import build_court_geometry
 from badminton_platform.contracts import FrameObservation, Provenance
 
 
@@ -29,6 +31,10 @@ def run_court_reference(
     net_info = _points(data.get("net_info"), "net_info", expected_count=4)
     image_shape = _image_shape(data, config or {}, observations, [*court_info, *net_info])
     frame = _frame_index(data.get("frame", 0))
+    confidence = _confidence(data.get("confidence", (config or {}).get("confidence", 1.0)))
+    homography = _homography(court_info)
+    homography_confidence = confidence if homography else 0.0
+    court_reference_id = _court_reference_id(court_info, net_info, homography)
     provenance = Provenance(
         producer="court_reference_adapter",
         method_id=METHOD_ID,
@@ -39,6 +45,15 @@ def run_court_reference(
         "schema": METHOD_ID,
         "source": METHOD_ID,
         "frame": frame,
+        "court_reference_id": court_reference_id,
+        "reference_strategy": "reference_file",
+        "sample_frames": [frame],
+        "success_frames": [frame],
+        "detection_count": 1,
+        "consensus_rms_px": 0.0,
+        "confidence": confidence,
+        "homography": homography,
+        "homography_confidence": homography_confidence,
         "court_info": court_info,
         "net_info": net_info,
         "grid_points": _grid_points(court_info),
@@ -54,6 +69,9 @@ def run_court_reference(
             "court_reference_count": len(updated),
             "court_reference_source": METHOD_ID,
             "court_reference_frame": frame,
+            "court_reference_confidence": confidence,
+            "court_reference_homography_confidence": homography_confidence,
+            "court_reference_id": court_reference_id,
         },
     )
 
@@ -88,6 +106,12 @@ def _frame_index(value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError("court reference frame must be a non-negative integer")
     return value
+
+
+def _confidence(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0 or value > 1:
+        raise ValueError("court reference confidence must be between 0 and 1")
+    return float(value)
 
 
 def _image_shape(
@@ -142,6 +166,35 @@ def _grid_points(court_info: list[list[float]]) -> list[list[float]]:
         (bottom_left, bottom_right),
     ]
     return [_lerp_point(left, right, ratio) for left, right in rows for ratio in (0.0, 0.25, 0.5, 0.75, 1.0)]
+
+
+def _homography(court_info: list[list[float]]) -> list[list[float]] | None:
+    geometry = build_court_geometry(court_info=court_info)
+    if geometry is None:
+        return None
+    return [[float(value) for value in row] for row in geometry.homography]
+
+
+def _court_reference_id(
+    court_info: list[list[float]],
+    net_info: list[list[float]],
+    homography: list[list[float]] | None,
+) -> str:
+    data = {
+        "court_info": _rounded_points(court_info),
+        "net_info": _rounded_points(net_info),
+        "homography": _rounded_matrix(homography or []),
+    }
+    encoded = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return f"court_ref_{hashlib.sha1(encoded).hexdigest()[:12]}"
+
+
+def _rounded_points(points: list[list[float]]) -> list[list[float]]:
+    return [[round(float(value), 6) for value in point[:2]] for point in points]
+
+
+def _rounded_matrix(rows: list[list[float]]) -> list[list[float]]:
+    return [[round(float(value), 9) for value in row] for row in rows]
 
 
 def _lerp_point(left: list[float], right: list[float], ratio: float) -> list[float]:

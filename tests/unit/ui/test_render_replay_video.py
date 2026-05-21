@@ -111,6 +111,72 @@ def test_draw_shuttle_trail_does_not_connect_different_segments() -> None:
     ]
 
 
+def test_replay_court_rows_prefer_analysis_court_reference() -> None:
+    module = _load_script_module()
+    observation_court = {
+        "source": "observation_ref",
+        "corners": [[0, 0], [50, 0], [50, 25], [0, 25]],
+    }
+    analysis_court = {
+        "source": "analysis_ref",
+        "frame": 5,
+        "corners": [[0, 0], [100, 0], [100, 50], [0, 50]],
+    }
+
+    court_rows = module._court_observations(
+        [{"frame_index": 10, "court": observation_court}],
+        fps=25.0,
+        court_reference=analysis_court,
+    )
+
+    assert court_rows[0]["source"] == "analysis_ref"
+    assert court_rows[0]["frame_index"] == 5
+    assert court_rows[0]["corners"][2] == [100, 50]
+
+
+def test_replay_landing_events_prefer_proxy_over_shuttle_fallback() -> None:
+    module = _load_script_module()
+    shuttle_rows = [
+        {"frame_index": 10, "x": 5, "y": 5, "visible": True},
+        {"frame_index": 12, "x": 6, "y": 6, "visible": True},
+    ]
+    shot_rows = [
+        {
+            "shot_id": "shot_001",
+            "hit_frame": 10,
+            "summary": {
+                "landing_proxy": {
+                    "schema": "landing_proxy_v0",
+                    "status": "ok",
+                    "frame_index": 18,
+                    "pixel": {"x": 80, "y": 20},
+                    "confidence": 0.7,
+                }
+            },
+        }
+    ]
+
+    events = module._landing_events(shot_rows, shuttle_rows)
+
+    assert events[0]["source"] == "landing_proxy"
+    assert events[0]["x"] == 80.0
+    assert events[0]["y"] == 20.0
+    assert events[0]["landing_frame_index"] == 18
+
+
+def test_draw_landing_uses_landing_event_point() -> None:
+    module = _load_script_module()
+    cv2 = _FakeCv2()
+    landing_events = [{"frame_index": 10, "x": 1, "y": 1, "source": "landing_proxy"}]
+
+    module._draw_landing(cv2, object(), 12, 100, 100, landing_events)
+
+    assert cv2.circles[:2] == [
+        ((1, 1), 20, (225, 208, 77), 2),
+        ((1, 1), 28, (225, 208, 77), 1),
+    ]
+
+
 def test_shuttle_trajectory_metadata_is_preserved_for_replay_rows() -> None:
     module = _load_script_module()
     shuttle_rows = [
@@ -128,6 +194,7 @@ def test_shuttle_trajectory_metadata_is_preserved_for_replay_rows() -> None:
                 "solo_trajectory_event": {
                     "trajectory_segment_id": 8,
                     "segment_break_reason": "edge_offscreen_gap",
+                    "filter_reason": "speed_gate",
                 }
             },
         },
@@ -139,6 +206,7 @@ def test_shuttle_trajectory_metadata_is_preserved_for_replay_rows() -> None:
     assert updated[0]["near_boundary"] is True
     assert updated[1]["trajectory_segment_id"] == 8
     assert updated[1]["segment_break_reason"] == "edge_offscreen_gap"
+    assert updated[1]["filter_reason"] == "speed_gate"
 
 
 class _FakeCv2:

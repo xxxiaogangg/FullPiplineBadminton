@@ -232,9 +232,9 @@
             <div class="shot-title-stack">
               <strong>{{ shot.technique }}</strong>
               <div class="shot-action-tags">
-                <em class="action-tag algo">算法 {{ shot.algorithm_technique }}</em>
-                {% if shot.gold_action %}
-                <em class="action-tag gold">标注 {{ shot.gold_action }}</em>
+                <em class="action-tag algo">聚合 {{ shot.algorithm_technique }}</em>
+                {% if shot.algorithm_label and shot.algorithm_label != "unknown" %}
+                <em class="action-tag algo">24类 {{ shot.algorithm_label }}</em>
                 {% endif %}
               </div>
             </div>
@@ -249,6 +249,25 @@
             <div><dt>结果</dt><dd>{{ shot.result }}</dd></div>
             <div><dt>置信度</dt><dd>{{ shot.confidence }}</dd></div>
           </dl>
+          {% if shot.topk_summary != "--" or shot.diagnostics_summary != "--" or shot.gold_action or shot.gold_action_24 %}
+          <details class="shot-recognition-details">
+            <summary>识别详情</summary>
+            <dl class="shot-debug-metrics">
+              {% if shot.topk_summary != "--" %}
+              <div><dt>Top-k</dt><dd>{{ shot.topk_summary }}</dd></div>
+              {% endif %}
+              {% if shot.diagnostics_summary != "--" %}
+              <div><dt>诊断</dt><dd>{{ shot.diagnostics_summary }}</dd></div>
+              {% endif %}
+              {% if shot.gold_action %}
+              <div><dt>标注</dt><dd>{{ shot.gold_action }}</dd></div>
+              {% endif %}
+              {% if shot.gold_action_24 %}
+              <div><dt>标注24类</dt><dd>{{ shot.gold_action_24 }}</dd></div>
+              {% endif %}
+            </dl>
+          </details>
+          {% endif %}
         </article>
         {% endfor %}
       </div>

@@ -26,6 +26,7 @@ class ShuttleSample:
     near_boundary: bool = False
     offscreen_gap: bool = False
     segment_break_reason: str | None = None
+    filter_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,13 @@ def run_solo_trajectory_event(
     config: dict[str, Any] | None = None,
 ) -> SoloTrajectoryEventResult:
     cfg = _config(config)
+    association_summary: dict[str, Any] | None = None
+    if cfg["association_enabled"]:
+        from badminton_platform.trajectory.association import associate_shuttle_observations
+
+        association_result = associate_shuttle_observations(observations, cfg["association"])
+        observations = association_result.observations
+        association_summary = association_result.summary
     samples = [
         _sample_from_observation(observation)
         for observation in sorted(observations, key=lambda row: row.frame_index)
@@ -53,14 +61,39 @@ def run_solo_trajectory_event(
         "denoised_shuttle_count": sum(1 for sample in denoised if sample.visible),
         "denoised_shuttle_interpolated_count": sum(1 for sample in denoised if sample.interpolated),
         "denoised_shuttle_outlier_count": sum(1 for sample in denoised if sample.outlier_removed),
+        "denoised_shuttle_filter_reasons": _filter_reason_counts(denoised),
     }
+    if association_summary is not None:
+        summary["trajectory_association"] = association_summary
     return SoloTrajectoryEventResult(observations=updated_observations, events=events, summary=summary)
+
+
+def associate_tracknet_candidates(
+    observations: list[FrameObservation],
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Callable bridge for TrackNetV2 top-k candidate association."""
+    from badminton_platform.trajectory.association import associate_shuttle_candidates
+
+    return associate_shuttle_candidates(observations, config)
 
 
 def _config(config: dict[str, Any] | None) -> dict[str, Any]:
     config = dict(config or {})
     max_outlier_jump_px = _positive_float(config.get("max_outlier_jump_px", 120.0), "max_outlier_jump_px")
+    max_single_frame_speed_px = _positive_float(
+        config.get("max_single_frame_speed_px", max_outlier_jump_px * 1.5),
+        "max_single_frame_speed_px",
+    )
+    association_config = config.get("association", {})
+    if not isinstance(association_config, dict):
+        raise ValueError("solo_trajectory_event.association must be an object")
     return {
+        "association_enabled": _bool(
+            config.get("association_enabled", association_config.get("enabled", False)),
+            "association_enabled",
+        ),
+        "association": dict(association_config),
         "min_observations": _positive_int(config.get("min_observations", 5), "min_observations"),
         "turn_window_frames": _positive_int(config.get("turn_window_frames", 2), "turn_window_frames"),
         "min_turn_velocity_px": _positive_float(config.get("min_turn_velocity_px", 4.0), "min_turn_velocity_px"),
@@ -74,9 +107,10 @@ def _config(config: dict[str, Any] | None) -> dict[str, Any]:
             config.get("max_outlier_run_frames", 3),
             "max_outlier_run_frames",
         ),
-        "max_single_frame_speed_px": _positive_float(
-            config.get("max_single_frame_speed_px", max_outlier_jump_px * 1.5),
-            "max_single_frame_speed_px",
+        "max_single_frame_speed_px": max_single_frame_speed_px,
+        "max_acceleration_px": _positive_float(
+            config.get("max_acceleration_px", max_single_frame_speed_px * 1.5),
+            "max_acceleration_px",
         ),
         "max_interpolation_gap_frames": _positive_int(
             config.get("max_interpolation_gap_frames", 3),
@@ -134,12 +168,8 @@ def _denoise_samples(samples: list[ShuttleSample], config: dict[str, Any]) -> li
         config["max_outlier_jump_px"],
         config["max_outlier_run_frames"],
     )
-    without_velocity_spikes = _remove_remaining_velocity_spikes(
-        without_excursions,
-        config["max_single_frame_speed_px"],
-        config["max_outlier_jump_px"],
-    )
-    segmented = _annotate_edge_segments(without_velocity_spikes, config)
+    motion_gated = _apply_motion_gates(without_excursions, config)
+    segmented = _annotate_edge_segments(motion_gated, config)
     return _interpolate_short_gaps(segmented, config)
 
 
@@ -157,7 +187,7 @@ def _remove_distance_spikes(samples: list[ShuttleSample], max_jump_px: float) ->
             continue
         if _distance(previous, following) > max_jump_px:
             continue
-        updated[index] = _mark_outlier_removed(current)
+        updated[index] = _mark_outlier_removed(current, "distance_spike")
     return updated
 
 
@@ -191,7 +221,7 @@ def _remove_short_excursions(
             if not _run_deviates_from_bridge(window[1:-1], left, right, max_jump_px):
                 continue
             for remove_index in range(index, end + 1):
-                updated[remove_index] = _mark_outlier_removed(updated[remove_index])
+                updated[remove_index] = _mark_outlier_removed(updated[remove_index], "short_excursion")
             index = right_index
             removed = True
             break
@@ -200,7 +230,20 @@ def _remove_short_excursions(
     return updated
 
 
-def _remove_remaining_velocity_spikes(
+def _apply_motion_gates(samples: list[ShuttleSample], config: dict[str, Any]) -> list[ShuttleSample]:
+    speed_gated = _remove_speed_gate_spikes(
+        samples,
+        config["max_single_frame_speed_px"],
+        config["max_outlier_jump_px"],
+    )
+    return _remove_acceleration_gate_spikes(
+        speed_gated,
+        config["max_acceleration_px"],
+        config["max_outlier_jump_px"],
+    )
+
+
+def _remove_speed_gate_spikes(
     samples: list[ShuttleSample],
     max_single_frame_speed_px: float,
     max_bridge_speed_px: float,
@@ -218,7 +261,29 @@ def _remove_remaining_velocity_spikes(
             continue
         if _speed(previous, following) > max_bridge_speed_px:
             continue
-        updated[index] = _mark_outlier_removed(current)
+        updated[index] = _mark_outlier_removed(current, "speed_gate")
+    return updated
+
+
+def _remove_acceleration_gate_spikes(
+    samples: list[ShuttleSample],
+    max_acceleration_px: float,
+    max_bridge_speed_px: float,
+) -> list[ShuttleSample]:
+    updated = list(samples)
+    for index in range(1, len(updated) - 1):
+        previous = updated[index - 1]
+        current = updated[index]
+        following = updated[index + 1]
+        if not (previous.visible and current.visible and following.visible):
+            continue
+        if not _contiguous_frames([previous, current, following]):
+            continue
+        if _acceleration(previous, current, following) <= max_acceleration_px:
+            continue
+        if _speed(previous, following) > max_bridge_speed_px:
+            continue
+        updated[index] = _mark_outlier_removed(current, "acceleration_gate")
     return updated
 
 
@@ -236,7 +301,7 @@ def _run_deviates_from_bridge(
     return True
 
 
-def _mark_outlier_removed(sample: ShuttleSample) -> ShuttleSample:
+def _mark_outlier_removed(sample: ShuttleSample, reason: str) -> ShuttleSample:
     return replace(
         sample,
         x=None,
@@ -245,6 +310,7 @@ def _mark_outlier_removed(sample: ShuttleSample) -> ShuttleSample:
         confidence=0.0,
         interpolated=False,
         outlier_removed=True,
+        filter_reason=reason,
     )
 
 
@@ -497,6 +563,8 @@ def _apply_denoised_shuttle(observations: list[FrameObservation], samples: list[
         }
         if sample.segment_break_reason is not None:
             trajectory_metadata["segment_break_reason"] = sample.segment_break_reason
+        if sample.filter_reason is not None:
+            trajectory_metadata["filter_reason"] = sample.filter_reason
         features["solo_trajectory_event"] = trajectory_metadata
         shuttle: dict[str, Any] = {
             "visible": sample.visible,
@@ -505,9 +573,12 @@ def _apply_denoised_shuttle(observations: list[FrameObservation], samples: list[
             "trajectory_segment_id": sample.trajectory_segment_id,
             "near_boundary": sample.near_boundary,
             "offscreen_gap": sample.offscreen_gap,
+            "metadata": dict(trajectory_metadata),
         }
         if sample.segment_break_reason is not None:
             shuttle["segment_break_reason"] = sample.segment_break_reason
+        if sample.filter_reason is not None:
+            shuttle["filter_reason"] = sample.filter_reason
         if sample.visible and sample.x is not None and sample.y is not None:
             shuttle["xy"] = [sample.x, sample.y]
         updated.append(
@@ -577,6 +648,23 @@ def _speed(left: ShuttleSample, right: ShuttleSample) -> float:
     if frame_delta <= 0:
         return float("inf")
     return _distance(left, right) / frame_delta
+
+
+def _acceleration(previous: ShuttleSample, current: ShuttleSample, following: ShuttleSample) -> float:
+    first = _velocity(previous, current)
+    second = _velocity(current, following)
+    if first is None or second is None:
+        return 0.0
+    return ((second[0] - first[0]) ** 2 + (second[1] - first[1]) ** 2) ** 0.5
+
+
+def _velocity(left: ShuttleSample, right: ShuttleSample) -> tuple[float, float] | None:
+    if left.x is None or left.y is None or right.x is None or right.y is None:
+        return None
+    frame_delta = right.frame_index - left.frame_index
+    if frame_delta <= 0:
+        return None
+    return ((right.x - left.x) / frame_delta, (right.y - left.y) / frame_delta)
 
 
 def _interpolated_xy(
@@ -649,6 +737,15 @@ def _image_size_from_payload(payload: Any) -> tuple[float | None, float | None]:
     if isinstance(shape, (list, tuple)) and len(shape) >= 2:
         return _float_or_none(shape[1]), _float_or_none(shape[0])
     return None, None
+
+
+def _filter_reason_counts(samples: list[ShuttleSample]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for sample in samples:
+        if sample.filter_reason is None:
+            continue
+        counts[sample.filter_reason] = counts.get(sample.filter_reason, 0) + 1
+    return counts
 
 
 def _float_or_none(value: Any) -> float | None:

@@ -7,6 +7,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from badminton_platform.action.trajectory_fusion import (
+    TrajectoryFusionConfig,
+    build_trajectory_contexts,
+    fuse_action_row,
+)
 from badminton_platform.contracts import ActionCandidate, ActionPrediction, FrameObservation, Provenance, ShotRecord
 from badminton_platform.fake_pipeline import _pipeline_config
 
@@ -23,6 +28,15 @@ class ActionRecognitionResult:
     summary: dict[str, Any]
 
 
+@dataclass(frozen=True)
+class PoseSequence:
+    pose_results: list[dict[str, Any]]
+    image_shape: tuple[int, int]
+    valid_frames: int
+    effective_frames: int
+    coordinate_mode: str
+
+
 def run_ctrgcn_coco17(
     config: dict[str, Any],
     observations: list[FrameObservation],
@@ -35,17 +49,20 @@ def run_ctrgcn_coco17(
     top_k = int(action_config.get("top_k", 5))
     if top_k <= 0:
         raise ValueError("ctrgcn_coco17.top_k must be positive")
+    coordinate_mode = _coordinate_mode(action_config)
+    trajectory_fusion = TrajectoryFusionConfig.from_dict(action_config.get("trajectory_fusion"))
+    trajectory_contexts = build_trajectory_contexts(shots)
 
     observations_by_frame = {observation.frame_index: observation for observation in observations}
-    prepared: list[tuple[ShotRecord, str, list[dict[str, Any]], tuple[int, int], int]] = []
+    prepared: list[tuple[ShotRecord, str, PoseSequence]] = []
     actions: list[ActionPrediction] = []
     for shot in shots:
         role = _hitter_role(shot, role_map)
-        pose_results, image_shape, valid_frames = _pose_sequence(shot, role, observations_by_frame)
-        if valid_frames == 0:
-            actions.append(_failed_action(shot, "no pose frames for hitter", role))
+        pose_sequence = _pose_sequence(shot, role, observations_by_frame, coordinate_mode)
+        if pose_sequence.valid_frames == 0:
+            actions.append(_failed_action(shot, "no pose frames for hitter", role, pose_sequence, top_k))
             continue
-        prepared.append((shot, role, pose_results, image_shape, valid_frames))
+        prepared.append((shot, role, pose_sequence))
 
     if not prepared:
         return ActionRecognitionResult(
@@ -68,10 +85,63 @@ def run_ctrgcn_coco17(
     )
     test_pipeline = _build_test_pipeline(Path(str(_required(action_config, "config"))))
 
-    for shot, role, pose_results, image_shape, valid_frames in prepared:
-        result = mmaction_apis.inference_skeleton(model, pose_results, image_shape, test_pipeline=test_pipeline)
+    for shot, role, pose_sequence in prepared:
+        result = mmaction_apis.inference_skeleton(
+            model,
+            pose_sequence.pose_results,
+            pose_sequence.image_shape,
+            test_pipeline=test_pipeline,
+        )
         scores = result.pred_score.detach().cpu().numpy()
-        candidates = _top_candidates(scores, labels, top_k)
+        score_vector = _score_vector(scores, labels)
+        candidates = _top_candidates(score_vector, labels, top_k)
+        diagnostics = _action_diagnostics(shot, pose_sequence, score_vector, top_k, len(candidates))
+        fusion_diagnostics = None
+        if trajectory_fusion.enabled:
+            fused_payload, fusion_diagnostics = fuse_action_row(
+                {
+                    "shot_id": shot.shot_id,
+                    "status": "ok",
+                    "confidence": candidates[0].confidence if candidates else 0.0,
+                    "top_k": [candidate.model_dump() for candidate in candidates],
+                    "metadata": {},
+                },
+                shot,
+                observations_by_frame,
+                trajectory_fusion,
+                context=trajectory_contexts.get(shot.shot_id),
+            )
+            candidates = [
+                ActionCandidate(label=str(candidate["label"]), confidence=float(candidate["confidence"]))
+                for candidate in fused_payload.get("top_k", [])
+            ]
+            diagnostics["trajectory_fusion"] = fusion_diagnostics
+        provenance_config = {
+            "config": str(_required(action_config, "config")),
+            "label_map": str(_required(action_config, "label_map")),
+            "device": device,
+            "top_k": top_k,
+            "coordinate_mode": coordinate_mode,
+        }
+        if trajectory_fusion.enabled:
+            provenance_config["trajectory_fusion"] = {
+                "enabled": True,
+                "trajectory_weight": trajectory_fusion.trajectory_weight,
+                "top_k": trajectory_fusion.top_k,
+            }
+        metadata = {
+            "hitter_role": role,
+            "valid_pose_frames": pose_sequence.valid_frames,
+            "total_pose_frames": len(pose_sequence.pose_results),
+            "diagnostics": diagnostics,
+            "eval": {
+                "gold_major": shot.summary.get("major"),
+                "gold_minor": shot.summary.get("minor"),
+                "gold_hand": shot.summary.get("hand"),
+            },
+        }
+        if fusion_diagnostics is not None:
+            metadata["trajectory_fusion"] = fusion_diagnostics
         actions.append(
             ActionPrediction(
                 shot_id=shot.shot_id,
@@ -81,24 +151,10 @@ def run_ctrgcn_coco17(
                     producer="ctrgcn_coco17_action_adapter",
                     method_id="ctrgcn_coco17_v1",
                     source=str(_required(action_config, "checkpoint")),
-                    config={
-                        "config": str(_required(action_config, "config")),
-                        "label_map": str(_required(action_config, "label_map")),
-                        "device": device,
-                        "top_k": top_k,
-                    },
+                    config=provenance_config,
                 ),
                 top_k=candidates,
-                metadata={
-                    "hitter_role": role,
-                    "valid_pose_frames": valid_frames,
-                    "total_pose_frames": len(pose_results),
-                    "eval": {
-                        "gold_major": shot.summary.get("major"),
-                        "gold_minor": shot.summary.get("minor"),
-                        "gold_hand": shot.summary.get("hand"),
-                    },
-                },
+                metadata=metadata,
             )
         )
 
@@ -117,11 +173,13 @@ def _pose_sequence(
     shot: ShotRecord,
     role: str,
     observations_by_frame: dict[int, FrameObservation],
-) -> tuple[list[dict[str, Any]], tuple[int, int], int]:
+    coordinate_mode: str,
+) -> PoseSequence:
     np = importlib.import_module("numpy")
     pose_results: list[dict[str, Any]] = []
     image_shape: tuple[int, int] | None = None
     valid_frames = 0
+    effective_frames = 0
     zero_keypoints = np.zeros((1, 17, 2), dtype=np.float32)
     zero_scores = np.zeros((1, 17), dtype=np.float32)
 
@@ -133,17 +191,35 @@ def _pose_sequence(
         if instance is None:
             pose_results.append({"keypoints": zero_keypoints.copy(), "keypoint_scores": zero_scores.copy()})
             continue
+        keypoints = _coordinate_keypoints(instance["keypoints"], image_shape, coordinate_mode)
+        scores = instance["scores"]
         pose_results.append(
             {
-                "keypoints": np.asarray([_normalize_keypoints(instance["keypoints"], image_shape)], dtype=np.float32),
-                "keypoint_scores": np.asarray([instance["scores"]], dtype=np.float32),
+                "keypoints": np.asarray([keypoints], dtype=np.float32),
+                "keypoint_scores": np.asarray([scores], dtype=np.float32),
             }
         )
         valid_frames += 1
+        if _has_effective_pose(keypoints, scores):
+            effective_frames += 1
 
     if image_shape is None:
         image_shape = (1, 1)
-    return pose_results, image_shape, valid_frames
+    return PoseSequence(
+        pose_results=pose_results,
+        image_shape=image_shape,
+        valid_frames=valid_frames,
+        effective_frames=effective_frames,
+        coordinate_mode=coordinate_mode,
+    )
+
+
+def _coordinate_keypoints(keypoints: Any, image_shape: tuple[int, int] | None, coordinate_mode: str) -> Any:
+    if coordinate_mode == "normalized":
+        return _normalize_keypoints(keypoints, image_shape)
+    if coordinate_mode == "raw_pixel":
+        return _raw_pixel_keypoints(keypoints, image_shape)
+    raise ValueError(f"unsupported CTR-GCN coordinate mode: {coordinate_mode}")
 
 
 def _normalize_keypoints(keypoints: Any, image_shape: tuple[int, int] | None) -> Any:
@@ -164,6 +240,40 @@ def _normalize_keypoints(keypoints: Any, image_shape: tuple[int, int] | None) ->
     normalized[:, 0] = normalized[:, 0] / float(width)
     normalized[:, 1] = normalized[:, 1] / float(height)
     return normalized
+
+
+def _raw_pixel_keypoints(keypoints: Any, image_shape: tuple[int, int] | None) -> Any:
+    np = importlib.import_module("numpy")
+    points = np.asarray(keypoints, dtype=np.float32)
+    if points.ndim != 2 or points.shape[1] < 2:
+        return points
+    xy = points[:, :2]
+    finite_xy = xy[np.isfinite(xy)]
+    if finite_xy.size == 0 or float(np.max(np.abs(finite_xy))) > 1.5:
+        return points
+    if image_shape is None:
+        return points
+    height, width = image_shape
+    if height <= 0 or width <= 0:
+        return points
+    raw = points.copy()
+    raw[:, 0] = raw[:, 0] * float(width)
+    raw[:, 1] = raw[:, 1] * float(height)
+    return raw
+
+
+def _has_effective_pose(keypoints: Any, scores: Any) -> bool:
+    np = importlib.import_module("numpy")
+    points = np.asarray(keypoints, dtype=np.float32)
+    score_values = np.asarray(scores, dtype=np.float32)
+    if points.ndim != 2 or points.shape[1] < 2 or score_values.size == 0:
+        return False
+    xy = points[:, :2]
+    finite_xy = xy[np.isfinite(xy)]
+    finite_scores = score_values[np.isfinite(score_values)]
+    if finite_xy.size == 0 or finite_scores.size == 0:
+        return False
+    return bool(float(np.max(finite_scores)) > 0.0 and float(np.max(np.abs(finite_xy))) > 0.0)
 
 
 def _find_pose_instance(observation: FrameObservation | None, role: str) -> dict[str, Any] | None:
@@ -194,7 +304,13 @@ def _image_shape(observation: FrameObservation) -> tuple[int, int] | None:
     return height, width
 
 
-def _failed_action(shot: ShotRecord, reason: str, role: str | None = None) -> ActionPrediction:
+def _failed_action(
+    shot: ShotRecord,
+    reason: str,
+    role: str | None = None,
+    pose_sequence: PoseSequence | None = None,
+    top_k: int = 0,
+) -> ActionPrediction:
     return ActionPrediction(
         shot_id=shot.shot_id,
         status="failed",
@@ -208,6 +324,7 @@ def _failed_action(shot: ShotRecord, reason: str, role: str | None = None) -> Ac
         metadata={
             "error": reason,
             "hitter_role": role,
+            "diagnostics": _failed_action_diagnostics(shot, pose_sequence, top_k),
             "eval": {
                 "gold_major": shot.summary.get("major"),
                 "gold_minor": shot.summary.get("minor"),
@@ -217,7 +334,7 @@ def _failed_action(shot: ShotRecord, reason: str, role: str | None = None) -> Ac
     )
 
 
-def _top_candidates(scores: Any, labels: list[str], top_k: int) -> list[ActionCandidate]:
+def _score_vector(scores: Any, labels: list[str]) -> Any:
     np = importlib.import_module("numpy")
     raw_scores = np.asarray(scores, dtype=np.float32)
     if raw_scores.ndim == 0:
@@ -232,6 +349,12 @@ def _top_candidates(scores: Any, labels: list[str], top_k: int) -> list[ActionCa
         raise ValueError(
             f"CTR-GCN score dimension {score_vector.shape[0]} does not match label map size {len(labels)}"
         )
+    return score_vector
+
+
+def _top_candidates(scores: Any, labels: list[str], top_k: int) -> list[ActionCandidate]:
+    np = importlib.import_module("numpy")
+    score_vector = _score_vector(scores, labels)
     order = np.argsort(-score_vector)[:top_k]
     candidates: list[ActionCandidate] = []
     for index in order:
@@ -239,6 +362,93 @@ def _top_candidates(scores: Any, labels: list[str], top_k: int) -> list[ActionCa
         confidence = float(score_vector[int(index)])
         candidates.append(ActionCandidate(label=label, confidence=max(0.0, min(1.0, confidence))))
     return candidates
+
+
+def _action_diagnostics(
+    shot: ShotRecord,
+    pose_sequence: PoseSequence,
+    score_vector: Any,
+    top_k_requested: int,
+    top_k_returned: int,
+) -> dict[str, Any]:
+    total_pose_frames = len(pose_sequence.pose_results)
+    return {
+        "coordinate_mode": pose_sequence.coordinate_mode,
+        "valid_pose_frames": pose_sequence.valid_frames,
+        "effective_pose_frames": pose_sequence.effective_frames,
+        "total_pose_frames": total_pose_frames,
+        "effective_pose_ratio": pose_sequence.effective_frames / total_pose_frames if total_pose_frames else 0.0,
+        "window_length_frames": max(0, shot.end_frame - shot.start_frame + 1),
+        "top_k_requested": top_k_requested,
+        "top_k_returned": top_k_returned,
+        "entropy": _score_entropy(score_vector),
+        "top1_top2_margin": _top1_top2_margin(score_vector),
+    }
+
+
+def _failed_action_diagnostics(
+    shot: ShotRecord,
+    pose_sequence: PoseSequence | None,
+    top_k_requested: int,
+) -> dict[str, Any]:
+    if pose_sequence is None:
+        total_pose_frames = max(0, shot.end_frame - shot.start_frame + 1)
+        valid_frames = 0
+        effective_frames = 0
+        coordinate_mode = "normalized"
+    else:
+        total_pose_frames = len(pose_sequence.pose_results)
+        valid_frames = pose_sequence.valid_frames
+        effective_frames = pose_sequence.effective_frames
+        coordinate_mode = pose_sequence.coordinate_mode
+    return {
+        "coordinate_mode": coordinate_mode,
+        "valid_pose_frames": valid_frames,
+        "effective_pose_frames": effective_frames,
+        "total_pose_frames": total_pose_frames,
+        "effective_pose_ratio": effective_frames / total_pose_frames if total_pose_frames else 0.0,
+        "window_length_frames": max(0, shot.end_frame - shot.start_frame + 1),
+        "top_k_requested": top_k_requested,
+        "top_k_returned": 0,
+        "entropy": None,
+        "top1_top2_margin": None,
+    }
+
+
+def _score_entropy(score_vector: Any) -> float:
+    np = importlib.import_module("numpy")
+    probabilities = _probability_vector(score_vector)
+    positive = probabilities[probabilities > 0.0]
+    if positive.size == 0:
+        return 0.0
+    return float(-np.sum(positive * np.log(positive)))
+
+
+def _top1_top2_margin(score_vector: Any) -> float | None:
+    np = importlib.import_module("numpy")
+    values = np.asarray(score_vector, dtype=np.float32).reshape(-1)
+    finite = values[np.isfinite(values)]
+    if finite.size == 0:
+        return None
+    ordered = np.sort(finite)[::-1]
+    if ordered.size == 1:
+        return float(ordered[0])
+    return float(ordered[0] - ordered[1])
+
+
+def _probability_vector(score_vector: Any) -> Any:
+    np = importlib.import_module("numpy")
+    values = np.asarray(score_vector, dtype=np.float32).reshape(-1)
+    finite_values = np.where(np.isfinite(values), values, 0.0)
+    if finite_values.size == 0:
+        return finite_values
+    total = float(np.sum(finite_values))
+    if float(np.min(finite_values)) >= 0.0 and total > 0.0:
+        return finite_values / total
+    shifted = finite_values - float(np.max(finite_values))
+    exp_values = np.exp(shifted)
+    exp_total = float(np.sum(exp_values))
+    return exp_values / exp_total if exp_total > 0.0 else exp_values
 
 
 def _load_label_map(path: Path) -> list[str]:
@@ -350,6 +560,13 @@ def _action_config(pipeline: dict[str, Any]) -> dict[str, Any]:
     value = pipeline.get("ctrgcn_coco17", {})
     if not isinstance(value, dict):
         raise ValueError("pipeline.ctrgcn_coco17 must be an object")
+    return value
+
+
+def _coordinate_mode(action_config: dict[str, Any]) -> str:
+    value = str(action_config.get("coordinate_mode", "normalized"))
+    if value not in {"normalized", "raw_pixel"}:
+        raise ValueError("ctrgcn_coco17.coordinate_mode must be 'normalized' or 'raw_pixel'")
     return value
 
 

@@ -34,6 +34,7 @@ venv/
 /videos/
 /weights/
 /checkpoints/
+/models/experiments/
 
 # Large model/video artifacts
 *.pt

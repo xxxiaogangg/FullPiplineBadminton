@@ -18,9 +18,11 @@ if str(SRC) not in sys.path:
 from badminton_platform.adapters.tracknet_v2 import TrackNetClip, load_clip_manifest
 from badminton_platform.ui.services.artifact_reader import ArtifactReader
 from badminton_platform.ui.services.run_reader import (
-    _compress_court_observations,
     _compress_pose_observations,
     _compress_shuttle_observations,
+    _court_observations,
+    _court_reference_payload,
+    _landing_events,
     _normalize_hit_candidates,
     _playback_segments,
     _to_float,
@@ -47,6 +49,7 @@ COCO17_LINKS = (
     (14, 16),
 )
 HIT_MARKER_WINDOW_FRAMES = 4
+LANDING_MARKER_WINDOW_FRAMES = 60
 
 
 def parse_args() -> argparse.Namespace:
@@ -84,6 +87,7 @@ def render_replay(run_id: str, runs_dir: str | Path, *, max_segments: int = 10) 
     fps = _to_float(video_manifest.data.get("fps")) or 25.0
     frame_rows = _artifact_rows(reader.read_jsonl("observations/frame_observations.jsonl").data)
     event_rows = _artifact_rows(reader.read_jsonl("events/event_proposals.jsonl").data)
+    shot_rows = _artifact_rows(reader.read_jsonl("shots/shot_records.jsonl").data)
     segments = _playback_segments(frame_rows, fps)[:max(1, max_segments)]
     if not segments:
         raise ValueError("no playback segments found in frame observations")
@@ -115,8 +119,19 @@ def render_replay(run_id: str, runs_dir: str | Path, *, max_segments: int = 10) 
         frame_rows,
     )
     pose_rows = _compress_pose_observations(frame_rows)
-    court_rows = _compress_court_observations(frame_rows, fps=fps)
+    court_reference_artifact = reader.read_json("analysis/court_reference.json")
+    court_reference_payload = (
+        _court_reference_payload(court_reference_artifact.data)
+        if court_reference_artifact.status == "ok"
+        else {}
+    )
+    court_rows = _court_observations(
+        frame_rows,
+        fps=fps,
+        court_reference=court_reference_payload,
+    )
     event_rows = _normalize_hit_candidates(event_rows, fps=fps)
+    landing_events = _landing_events(shot_rows, shuttle_rows)
     shuttle_by_frame = _by_frame(shuttle_rows)
     pose_by_frame = _by_frame(pose_rows)
     court_by_frame = _by_frame(court_rows)
@@ -145,6 +160,7 @@ def render_replay(run_id: str, runs_dir: str | Path, *, max_segments: int = 10) 
                     court_by_frame,
                     court_reference,
                     event_by_frame,
+                    landing_events,
                 )
                 ai_writer.write(ai_frame)
                 local_frame += 1
@@ -369,12 +385,14 @@ def _draw_ai_layers(
     court_by_frame: dict[int, dict[str, Any]],
     court_reference: dict[str, Any],
     event_by_frame: dict[int, list[dict[str, Any]]],
+    landing_events: list[dict[str, Any]],
 ) -> None:
     court = court_by_frame.get(global_frame) or court_reference
     _draw_court(cv2, frame, court, width, height)
     _draw_shuttle(cv2, frame, global_frame, width, height, shuttle_by_frame)
     _draw_pose(cv2, frame, global_frame, width, height, pose_by_frame)
     _draw_events(cv2, frame, global_frame, width, height, event_by_frame)
+    _draw_landing(cv2, frame, global_frame, width, height, landing_events)
 
 
 def _draw_court(cv2: Any, frame: Any, court: dict[str, Any], width: int, height: int) -> None:
@@ -468,6 +486,42 @@ def _draw_events(
             )
 
 
+def _draw_landing(
+    cv2: Any,
+    frame: Any,
+    global_frame: int,
+    width: int,
+    height: int,
+    landing_events: list[dict[str, Any]],
+) -> None:
+    event = _landing_event_for_frame(landing_events, global_frame)
+    if event is None:
+        return
+    point = _pixel_point([event.get("x"), event.get("y")])
+    if point is None:
+        return
+    cv2.circle(frame, point, 20, (225, 208, 77), 2)
+    cv2.circle(frame, point, 28, (225, 208, 77), 1)
+
+
+def _landing_event_for_frame(
+    landing_events: list[dict[str, Any]],
+    global_frame: int,
+) -> dict[str, Any] | None:
+    selected = None
+    selected_frame = -1
+    for event in landing_events:
+        frame_index = _to_int(event.get("frame_index", event.get("hit_frame")))
+        if frame_index is None or frame_index > global_frame:
+            continue
+        if global_frame - frame_index > LANDING_MARKER_WINDOW_FRAMES:
+            continue
+        if frame_index >= selected_frame:
+            selected = event
+            selected_frame = frame_index
+    return selected
+
+
 def _draw_polyline(
     cv2: Any,
     frame: Any,
@@ -489,6 +543,18 @@ def _observation_point(row: dict[str, Any] | None, width: int, height: int) -> t
     if not row or not row.get("visible"):
         return None
     return _point([row.get("x"), row.get("y")], width, height)
+
+
+def _pixel_point(value: Any) -> tuple[int, int] | None:
+    if isinstance(value, dict):
+        value = value.get("xy") or [value.get("x"), value.get("y")]
+    if not isinstance(value, (list, tuple)) or len(value) < 2:
+        return None
+    x = _to_float(value[0])
+    y = _to_float(value[1])
+    if x is None or y is None:
+        return None
+    return int(round(x)), int(round(y))
 
 
 def _with_shuttle_trajectory_metadata(
@@ -515,7 +581,13 @@ def _shuttle_trajectory_metadata(row: dict[str, Any]) -> dict[str, Any]:
     for source in (row.get("shuttle"), features.get("solo_trajectory_event")):
         if not isinstance(source, dict):
             continue
-        for key in ("trajectory_segment_id", "near_boundary", "offscreen_gap", "segment_break_reason"):
+        for key in (
+            "trajectory_segment_id",
+            "near_boundary",
+            "offscreen_gap",
+            "segment_break_reason",
+            "filter_reason",
+        ):
             if key in source:
                 metadata[key] = source[key]
     return metadata

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -108,6 +109,13 @@ def run_annotation_pipeline(
             events = _sort_events([*events, *trajectory_events])
         shots = _make_shots(rallies, fps, pipeline)
         actions, action_summary = _make_action_predictions(config, rallies, shots, observations)
+        court_reference = _court_reference_from_observations(observations)
+        shots = _attach_landing_proxies(
+            shots,
+            observations,
+            rally_end_frames={rally.rally_id: rally.end_frame for rally in rallies},
+            court_reference=court_reference,
+        )
         quality = _make_quality_report(
             storage.run_id,
             len(rallies),
@@ -129,6 +137,9 @@ def run_annotation_pipeline(
             "quality_report": None,
             "cache_index": None,
         }
+        if court_reference is not None:
+            storage.write_court_reference(court_reference)
+            counts["court_reference"] = None
         storage.write_quality_report(quality)
         artifacts = storage.artifact_refs(counts)
         storage.write_cache_index(artifacts)
@@ -345,6 +356,135 @@ def _make_shots(rallies: list[AnnotatedRally], fps: float, pipeline: dict[str, A
     return records
 
 
+def _attach_landing_proxies(
+    shots: list[ShotRecord],
+    observations: list[FrameObservation],
+    *,
+    rally_end_frames: dict[str, int],
+    court_reference: dict[str, Any] | None,
+) -> list[ShotRecord]:
+    from badminton_platform.landing_proxy import build_landing_proxies
+
+    proxies = build_landing_proxies(
+        shots,
+        observations,
+        rally_end_frames=rally_end_frames,
+        court_payload=court_reference,
+    )
+    updated: list[ShotRecord] = []
+    for shot in shots:
+        summary = dict(shot.summary)
+        summary["landing_proxy"] = _ensure_landing_proxy_court_mapping(proxies[shot.shot_id], court_reference)
+        updated.append(shot.model_copy(update={"summary": summary}))
+    return updated
+
+
+def _ensure_landing_proxy_court_mapping(
+    proxy: dict[str, Any],
+    court_reference: dict[str, Any] | None,
+) -> dict[str, Any]:
+    if court_reference is None or proxy.get("status") != "ok" or isinstance(proxy.get("court"), dict):
+        return proxy
+    projected = _project_court_payload_point(proxy.get("pixel"), court_reference)
+    if projected is None:
+        return proxy
+
+    from badminton_platform.adapters.haoge_court_zones import classify_normalized_point
+
+    enriched = dict(proxy)
+    enriched.pop("court_status", None)
+    enriched["court"] = {
+        "x": round(projected["x"], 6),
+        "y": round(projected["y"], 6),
+        "unit": "normalized",
+    }
+    zone = classify_normalized_point(projected["x"], projected["y"])
+    if zone is not None:
+        enriched["zone"] = zone
+    return enriched
+
+
+def _project_court_payload_point(point: Any, court_reference: dict[str, Any]) -> dict[str, float] | None:
+    if not isinstance(point, dict):
+        return None
+    x = _finite_float(point.get("x"))
+    y = _finite_float(point.get("y"))
+    if x is None or y is None:
+        return None
+
+    from badminton_platform.adapters.haoge_court_zones import build_court_geometry_from_payload
+
+    geometry = build_court_geometry_from_payload(court_reference)
+    if geometry is None:
+        return None
+    matrix = geometry.homography
+    denominator = matrix[2][0] * x + matrix[2][1] * y + matrix[2][2]
+    if abs(denominator) < 1e-12:
+        return None
+    projected_x = (matrix[0][0] * x + matrix[0][1] * y + matrix[0][2]) / denominator
+    projected_y = (matrix[1][0] * x + matrix[1][1] * y + matrix[1][2]) / denominator
+    if not math.isfinite(projected_x) or not math.isfinite(projected_y):
+        return None
+    return {"x": _clamp01(projected_x), "y": _clamp01(projected_y)}
+
+
+def _finite_float(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _clamp01(value: float) -> float:
+    return min(1.0, max(0.0, float(value)))
+
+
+def _court_reference_from_observations(observations: list[FrameObservation]) -> dict[str, Any] | None:
+    candidates: dict[str, tuple[int, int, dict[str, Any]]] = {}
+    for index, observation in enumerate(observations):
+        court = observation.court
+        if not isinstance(court, dict):
+            continue
+        key = _court_reference_key(court, index)
+        count, first_index, _payload = candidates.get(key, (0, index, court))
+        candidates[key] = (count + 1, first_index, court)
+    if not candidates:
+        return None
+    _key, (_count, _first_index, payload) = max(
+        candidates.items(),
+        key=lambda item: (
+            item[1][0],
+            _court_reference_confidence(item[1][2]),
+            -item[1][1],
+        ),
+    )
+    return dict(payload)
+
+
+def _court_reference_key(court: dict[str, Any], index: int) -> str:
+    reference_id = court.get("court_reference_id")
+    if reference_id not in (None, ""):
+        return str(reference_id)
+    try:
+        return json.dumps(court, sort_keys=True, ensure_ascii=False)
+    except TypeError:
+        return f"court_index_{index}"
+
+
+def _court_reference_confidence(court: dict[str, Any]) -> float:
+    value = court.get("confidence")
+    if isinstance(value, bool):
+        return 0.0
+    try:
+        confidence = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return confidence if 0.0 <= confidence <= 1.0 else 0.0
+
+
 def _make_actions(rallies: list[AnnotatedRally], shots: list[ShotRecord]) -> list[ActionPrediction]:
     annotated = [shot for rally in rallies for shot in rally.shots]
     actions: list[ActionPrediction] = []
@@ -382,14 +522,18 @@ def _make_action_predictions(
     recognizer = pipeline.get("action_recognizer")
     if recognizer in (None, "", "bwf_annotation_gold_v1"):
         return _make_actions(rallies, shots), dict(DEFAULT_ACTION_SUMMARY)
-    if recognizer != "ctrgcn_coco17_v1":
+    if recognizer == "ctrgcn_coco17_v1":
+        from badminton_platform.adapters.ctrgcn_coco17 import run_ctrgcn_coco17
+
+        result = run_ctrgcn_coco17(config, observations, shots)
+    elif recognizer == "action_24class_v1":
+        from badminton_platform.adapters.action_24class import run_action_24class
+
+        result = run_action_24class(config, observations, shots)
+    else:
         raise ValueError(f"unsupported pipeline.action_recognizer: {recognizer}")
-
-    from badminton_platform.adapters.ctrgcn_coco17 import run_ctrgcn_coco17
-
-    result = run_ctrgcn_coco17(config, observations, shots)
     return result.actions, {
-        "action_recognizer": "ctrgcn_coco17_v1",
+        "action_recognizer": str(recognizer),
         "action_failed_count": result.failed_count,
         "action_device": result.device,
         **result.summary,
@@ -503,7 +647,7 @@ def _make_observations(config: dict[str, Any]) -> tuple[list[FrameObservation], 
     summary = dict(DEFAULT_OBSERVATION_SUMMARY)
     visual_methods: list[str] = []
 
-    if tracker not in (None, "", "none", "tracknet_v2"):
+    if tracker not in (None, "", "none", "tracknet_v2", "tracknet_v3"):
         raise ValueError(f"unsupported pipeline.shuttle_tracker: {tracker}")
     if pose_estimator not in (None, "", "none", "rtmpose_coco17_v1"):
         raise ValueError(f"unsupported pipeline.pose_estimator: {pose_estimator}")
@@ -514,6 +658,21 @@ def _make_observations(config: dict[str, Any]) -> tuple[list[FrameObservation], 
         result = run_tracknet_probe(config)
         observation_groups.append(result.observations)
         visual_methods.append("tracknet_v2")
+        summary["shuttle_observations"] = sum(1 for observation in result.observations if observation.shuttle is not None)
+        summary["shuttle_visible_count"] = sum(
+            1
+            for observation in result.observations
+            if observation.shuttle is not None and observation.shuttle.get("visible") is True
+        )
+        summary["tracknet_skipped_tail_frames"] = result.skipped_tail_frames
+        summary["tracknet_device"] = result.device
+
+    if tracker == "tracknet_v3":
+        from badminton_platform.adapters.tracknet_v3 import run_tracknet_v3_probe
+
+        result = run_tracknet_v3_probe(config)
+        observation_groups.append(result.observations)
+        visual_methods.append("tracknet_v3")
         summary["shuttle_observations"] = sum(1 for observation in result.observations if observation.shuttle is not None)
         summary["shuttle_visible_count"] = sum(
             1

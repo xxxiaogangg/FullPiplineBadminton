@@ -18,12 +18,9 @@ def test_action_pipelines_use_exp8_group24_configuration() -> None:
         config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
         action_config = config["pipeline"]["ctrgcn_coco17"]
 
-        assert action_config["config"] == "../2DActionRecognition/TrainingFileCOCO17/ctrgcn_exp8_cb_focal/ctrgcn_badminton.py"
-        assert (
-            action_config["checkpoint"]
-            == "../2DActionRecognition/TrainingFileCOCO17/ctrgcn_exp8_cb_focal/best_acc_mean1_epoch_70.pth"
-        )
-        assert (
-            action_config["label_map"]
-            == "../2DActionRecognition/TrainingFileCOCO17/ctrgcn_exp6_group24/label_map_minor_group24.txt"
-        )
+        assert action_config["config"] == "configs/action/ctrgcn_coco17/ctrgcn_badminton.py"
+        assert action_config["checkpoint"] == "models/ctrgcn_coco17/ctrgcn_exp8_cb_focal/best_acc_mean1_epoch_70.pth"
+        assert action_config["label_map"] == "configs/action/ctrgcn_coco17/label_map_minor_group24.txt"
+
+        flattened = yaml.safe_dump(config, allow_unicode=True)
+        assert "../2DActionRecognition" not in flattened

@@ -845,6 +845,7 @@ input {
 }
 
 .shot-card:not(.is-current) .shot-metrics,
+.shot-card:not(.is-current) .shot-recognition-details,
 .shot-card.is-current .shot-summary {
   display: none;
 }
@@ -941,6 +942,50 @@ input {
 .shot-metrics dd {
   font-size: 13px;
   font-weight: 750;
+  margin-top: 3px;
+}
+
+.shot-recognition-details {
+  border-top: 1px solid var(--line);
+  margin-top: 11px;
+  padding-top: 9px;
+}
+
+.shot-recognition-details summary {
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 800;
+  list-style-position: inside;
+}
+
+.shot-debug-metrics {
+  display: grid;
+  gap: 7px;
+  margin: 9px 0 0;
+}
+
+.shot-debug-metrics div {
+  background: rgb(255 255 255 / 0.035);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px;
+}
+
+.shot-debug-metrics dt,
+.shot-debug-metrics dd {
+  margin: 0;
+}
+
+.shot-debug-metrics dt {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.shot-debug-metrics dd {
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.35;
   margin-top: 3px;
 }
 

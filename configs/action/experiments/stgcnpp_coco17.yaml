@@ -1,0 +1,11 @@
+candidate: stgcnpp_coco17
+split: holdout_v1
+epochs: 3
+batch_size: 16
+lr: 0.001
+weight_decay: 0.0001
+clip_len: 30
+hidden_dim: 128
+seed: 7
+notes: "Adaptive ST-GCN++-style COCO17 skeleton baseline."
+

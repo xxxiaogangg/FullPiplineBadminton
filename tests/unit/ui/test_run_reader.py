@@ -388,6 +388,88 @@ def test_reader_normalizes_adapter_court_event_metadata_and_denoised_signal(tmp_
     assert overlay["event_proposals"][0]["confidence"] == 0.66
 
 
+def test_reader_prefers_analysis_court_reference_over_observation_court(tmp_path: Path) -> None:
+    run_dir = tmp_path / "runs" / "run_a"
+    video_path = tmp_path / "match.mp4"
+    video_path.write_bytes(b"fake mp4")
+    _write_json(run_dir / "run_manifest.json", {"run_id": "run_a", "status": "ok"})
+    _write_json(run_dir / "video_manifest.json", {"path": str(video_path), "fps": 25.0})
+    _write_json(run_dir / "analysis" / "court_reference.json", _full_frame_court(200, 100, source="analysis_ref"))
+    _write_jsonl(
+        run_dir / "observations" / "frame_observations.jsonl",
+        [
+            {
+                "frame_index": 25,
+                "timestamp_s": 1.0,
+                "court": _full_frame_court(100, 50, source="observation_ref"),
+            }
+        ],
+    )
+
+    reader = RunReader(tmp_path / "runs")
+    detail = reader.read_run("run_a")
+    overlay = reader.read_overlay_window("run_a", 20, 30)
+
+    assert detail.presentation["stability"]["court_source"] == "analysis_ref"
+    assert detail.presentation["stability"]["court_status"] == "已标定"
+    assert overlay["court"]["source"] == "analysis_ref"
+    assert overlay["court"]["corners"][2] == [200.0, 100.0]
+    assert overlay["court_observations"] == []
+
+
+def test_reader_preserves_shuttle_segment_filter_and_offscreen_metadata(tmp_path: Path) -> None:
+    run_dir = tmp_path / "runs" / "run_a"
+    _write_json(run_dir / "video_manifest.json", {"path": str(tmp_path / "match.mp4"), "fps": 25.0})
+    _write_jsonl(
+        run_dir / "observations" / "frame_observations.jsonl",
+        [
+            {
+                "frame_index": 7,
+                "timestamp_s": 0.28,
+                "shuttle_denoised": {"xy": [320, 180], "visible": True, "confidence": 0.9},
+                "features": {
+                    "solo_trajectory_event": {
+                        "trajectory_segment_id": 3,
+                        "filter_reason": "speed_gate",
+                        "segment_break_reason": "edge_offscreen_gap",
+                        "near_boundary": True,
+                        "offscreen_gap": True,
+                    }
+                },
+            }
+        ],
+    )
+
+    reader = RunReader(tmp_path / "runs")
+    detail = reader.read_run("run_a")
+    overlay = reader.read_overlay_window("run_a", 0, 10)
+
+    row = detail.shuttle_observations[0]
+    assert row["trajectory_segment_id"] == 3
+    assert row["filter_reason"] == "speed_gate"
+    assert row["segment_break_reason"] == "edge_offscreen_gap"
+    assert row["near_boundary"] is True
+    assert row["offscreen_gap"] is True
+    assert overlay["shuttle_observations"][0]["filter_reason"] == "speed_gate"
+
+
+def test_pose_observations_prefer_top_level_coco17_smoothed_signal() -> None:
+    raw = _pose_instance("top")
+    smoothed = _pose_instance("bottom")
+    rows = [
+        {
+            "frame_index": 1,
+            "pose_coco17": {"image_shape": [720, 1280], "instances": [raw]},
+            "pose_coco17_smoothed": {"image_shape": [720, 1280], "instances": [smoothed]},
+        }
+    ]
+
+    observations = run_reader_module._compress_pose_observations(rows)
+
+    assert observations[0]["signal"] == "smoothed"
+    assert observations[0]["instances"][0]["role"] == "bottom"
+
+
 def test_presentation_landing_prefers_haoge_zone_when_court_is_available(tmp_path: Path) -> None:
     run_dir = tmp_path / "runs" / "run_a"
     video_path = tmp_path / "match.mp4"
@@ -436,6 +518,170 @@ def test_presentation_landing_prefers_haoge_zone_when_court_is_available(tmp_pat
     assert heat_point["y"] == 45.0
     assert heat_point["tactical_zone_label"] == "top_center_front"
     assert heat_point["title"] == "shot_001 · top_center_front"
+
+
+def test_presentation_landing_prefers_shot_summary_landing_proxy(tmp_path: Path) -> None:
+    run_dir = tmp_path / "runs" / "run_a"
+    video_path = tmp_path / "match.mp4"
+    video_path.write_bytes(b"fake mp4")
+    _write_json(run_dir / "run_manifest.json", {"run_id": "run_a", "status": "ok"})
+    _write_json(
+        run_dir / "video_manifest.json",
+        {"path": str(video_path), "fps": 25.0, "width": 100, "height": 100},
+    )
+    _write_json(run_dir / "analysis" / "court_reference.json", _full_frame_court(100, 100, source="analysis_ref"))
+    _write_jsonl(
+        run_dir / "observations" / "frame_observations.jsonl",
+        [
+            {
+                "frame_index": 10,
+                "timestamp_s": 0.4,
+                "shuttle": {"xy": [10, 90], "visible": True, "confidence": 0.9},
+            }
+        ],
+    )
+    _write_jsonl(run_dir / "events" / "event_proposals.jsonl", [])
+    _write_jsonl(
+        run_dir / "shots" / "shot_records.jsonl",
+        [
+            {
+                "shot_id": "shot_001",
+                "rally_id": "r1",
+                "hit_frame": 10,
+                "hitter": {"role": "top"},
+                "summary": {
+                    "landing_proxy": {
+                        "schema": "landing_proxy_v0",
+                        "status": "ok",
+                        "frame_index": 18,
+                        "pixel": {"x": 75.0, "y": 25.0},
+                        "court": {"x": 0.75, "y": 0.25, "unit": "normalized"},
+                        "zone": {
+                            "zone_id": "z1",
+                            "zone_label": "service_corridor",
+                            "tactical_zone_id": "proxy_zone",
+                            "tactical_zone_label": "proxy_zone",
+                        },
+                    }
+                },
+            }
+        ],
+    )
+    _write_jsonl(run_dir / "shots" / "action_predictions.jsonl", [])
+
+    reader = RunReader(tmp_path / "runs")
+    detail = reader.read_run("run_a")
+    overlay = reader.read_overlay_window("run_a", 0, 20)
+    current = detail.presentation["current_shot"]
+    heat_point = detail.presentation["heatmap"]["points"][0]
+
+    assert current["landing"] == "proxy_zone"
+    assert current["landing_zone"]["tactical_zone_label"] == "proxy_zone"
+    assert detail.presentation["heatmap"]["source_label"] == "落点估算 + 场地映射"
+    assert heat_point["x"] == 75.0
+    assert heat_point["y"] == 25.0
+    assert heat_point["tactical_zone_label"] == "proxy_zone"
+    assert heat_point["title"] == "shot_001 · proxy_zone"
+    assert overlay["landing_events"] == [
+        {
+            "event_type": "landing",
+            "source": "landing_proxy",
+            "shot_id": "shot_001",
+            "frame_index": 10,
+            "hit_frame": 10,
+            "landing_frame_index": 18,
+            "x": 75.0,
+            "y": 25.0,
+            "confidence": None,
+            "court": {"x": 0.75, "y": 0.25, "unit": "normalized"},
+            "zone": {
+                "zone_id": "z1",
+                "zone_label": "service_corridor",
+                "tactical_zone_id": "proxy_zone",
+                "tactical_zone_label": "proxy_zone",
+            },
+        }
+    ]
+
+
+def test_overlay_landing_event_falls_back_to_shuttle_for_legacy_runs(tmp_path: Path) -> None:
+    run_dir = tmp_path / "runs" / "run_a"
+    video_path = tmp_path / "match.mp4"
+    video_path.write_bytes(b"fake mp4")
+    _write_json(run_dir / "run_manifest.json", {"run_id": "run_a", "status": "ok"})
+    _write_json(run_dir / "video_manifest.json", {"path": str(video_path), "fps": 25.0})
+    _write_jsonl(
+        run_dir / "observations" / "frame_observations.jsonl",
+        [
+            {
+                "frame_index": 10,
+                "timestamp_s": 0.4,
+                "shuttle": {"xy": [30, 40], "visible": True, "confidence": 0.9},
+            }
+        ],
+    )
+    _write_jsonl(
+        run_dir / "shots" / "shot_records.jsonl",
+        [{"shot_id": "shot_001", "rally_id": "r1", "hit_frame": 10, "hitter": {"role": "top"}}],
+    )
+
+    overlay = RunReader(tmp_path / "runs").read_overlay_window("run_a", 0, 20)
+
+    assert overlay["landing_events"] == [
+        {
+            "event_type": "landing",
+            "source": "shuttle_fallback",
+            "shot_id": "shot_001",
+            "frame_index": 10,
+            "hit_frame": 10,
+            "landing_frame_index": 10,
+            "x": 30.0,
+            "y": 40.0,
+            "confidence": 0.9,
+        }
+    ]
+
+
+def test_homography_only_court_reference_maps_landing_heatmap(tmp_path: Path) -> None:
+    run_dir = tmp_path / "runs" / "run_a"
+    video_path = tmp_path / "match.mp4"
+    video_path.write_bytes(b"fake mp4")
+    _write_json(run_dir / "run_manifest.json", {"run_id": "run_a", "status": "ok"})
+    _write_json(run_dir / "video_manifest.json", {"path": str(video_path), "fps": 25.0})
+    _write_json(
+        run_dir / "analysis" / "court_reference.json",
+        {
+            "source": "homography_ref",
+            "homography": [[0.01, 0.0, 0.0], [0.0, 0.01, 0.0], [0.0, 0.0, 1.0]],
+        },
+    )
+    _write_jsonl(run_dir / "observations" / "frame_observations.jsonl", [])
+    _write_jsonl(
+        run_dir / "shots" / "shot_records.jsonl",
+        [
+            {
+                "shot_id": "shot_001",
+                "rally_id": "r1",
+                "hit_frame": 10,
+                "hitter": {"role": "top"},
+                "summary": {
+                    "landing_proxy": {
+                        "schema": "landing_proxy_v0",
+                        "status": "ok",
+                        "frame_index": 18,
+                        "pixel": {"x": 25.0, "y": 75.0},
+                    }
+                },
+            }
+        ],
+    )
+
+    detail = RunReader(tmp_path / "runs").read_run("run_a")
+
+    assert detail.presentation["stability"]["court_source"] == "homography_ref"
+    assert detail.presentation["heatmap"]["plotted_hits"] == 1
+    assert detail.presentation["heatmap"]["points"][0]["x"] == 25.0
+    assert detail.presentation["heatmap"]["points"][0]["y"] == 75.0
 
 
 def test_presentation_landing_keeps_raw_coordinate_without_court(tmp_path: Path) -> None:
@@ -595,6 +841,56 @@ def test_presentation_maps_group24_chinese_action_labels(tmp_path: Path) -> None
     assert distribution["drop"]["count"] == 0
     assert distribution["unknown"]["label"] == "其他"
     assert distribution["unknown"]["count"] == 1
+
+
+def test_shot_feed_exposes_raw_topk_and_action_diagnostics(tmp_path: Path) -> None:
+    run_dir = tmp_path / "runs" / "run_a"
+    video_path = tmp_path / "match.mp4"
+    video_path.write_bytes(b"fake mp4")
+    _write_json(run_dir / "run_manifest.json", {"run_id": "run_a", "status": "ok"})
+    _write_json(run_dir / "video_manifest.json", {"path": str(video_path), "fps": 25.0})
+    _write_jsonl(run_dir / "observations" / "frame_observations.jsonl", [])
+    _write_jsonl(run_dir / "events" / "event_proposals.jsonl", [])
+    _write_jsonl(
+        run_dir / "shots" / "shot_records.jsonl",
+        [{"shot_id": "shot_001", "hit_frame": 10, "hitter": {"role": "top"}}],
+    )
+    _write_jsonl(
+        run_dir / "shots" / "action_predictions.jsonl",
+        [
+            {
+                "shot_id": "shot_001",
+                "top_k": [
+                    {"label": "正手推球", "confidence": 0.81},
+                    {"label": "反手推球", "confidence": 0.12},
+                    {"label": "正手杀球", "confidence": 0.04},
+                ],
+                "metadata": {
+                    "eval": {"gold_major": "挑球", "gold_minor": "正手挑球"},
+                    "diagnostics": {
+                        "valid_pose_frames": 7,
+                        "total_pose_frames": 9,
+                        "effective_pose_ratio": 0.75,
+                        "top1_top2_margin": 0.69,
+                        "entropy": 0.88,
+                        "coordinate_mode": "raw_pixel",
+                    }
+                },
+            }
+        ],
+    )
+
+    detail = RunReader(tmp_path / "runs").read_run("run_a")
+    shot = detail.presentation["shot_feed"][0]
+    distribution = {row["id"]: row for row in detail.presentation["tech_distribution"]}
+
+    assert shot["technique"] == "推挑球"
+    assert shot["algorithm_label"] == "正手推球"
+    assert shot["gold_action"] == "正手挑球 / 挑球"
+    assert shot["gold_action_24"] == "正手推挑球"
+    assert shot["topk_summary"] == "正手推球 81% / 反手推球 12% / 正手杀球 4%"
+    assert shot["diagnostics_summary"] == "帧 7/9 · pose 75% · margin 0.69 · entropy 0.88 · raw_pixel"
+    assert distribution["lift"]["count"] == 1
 
 
 def test_presentation_does_not_truncate_landing_heatmap_to_eighteen_points(tmp_path: Path) -> None:

@@ -54,9 +54,14 @@ async def create_run(request: Request) -> RedirectResponse:
     form = parse_qs((await request.body()).decode("utf-8"), keep_blank_values=True)
     video_path = _form_value(form, "video_path")
     config_path = _form_value(form, "config_path")
+    annotation_path = _form_value(form, "annotation_path")
     runs_dir = _form_value(form, "runs_dir") or "runs"
     launcher = TaskLauncher(_runs_dir(request, runs_dir))
-    run_id = launcher.launch_sync(video_path=video_path, config_path=config_path or None)
+    run_id = launcher.launch_sync(
+        video_path=video_path,
+        config_path=config_path or None,
+        annotation_path=annotation_path or None,
+    )
     return RedirectResponse(url=f"/runs/{run_id}?runs_dir={launcher.runs_dir}", status_code=303)
 
 

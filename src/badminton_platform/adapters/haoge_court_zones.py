@@ -136,16 +136,34 @@ def build_court_geometry(
     *,
     court_info: Sequence[Any] | None = None,
     grid_points: Sequence[Any] | None = None,
+    homography: Sequence[Any] | None = None,
+    corners: Sequence[Any] | None = None,
 ) -> CourtGeometry | None:
-    corners = _corners_from_court_info(court_info) if court_info is not None else None
-    if corners is None and grid_points is not None:
-        corners = _corners_from_grid_points(grid_points)
-    if corners is None:
+    matrix = _homography_matrix(homography)
+    if matrix is not None:
+        return CourtGeometry(homography=matrix)
+    court_corners = _corners_from_court_info(court_info) if court_info is not None else None
+    if court_corners is None and grid_points is not None:
+        court_corners = _corners_from_grid_points(grid_points)
+    if court_corners is None and corners is not None:
+        court_corners = _corners_from_payload(corners)
+    if court_corners is None:
         return None
-    matrix = _homography(corners, ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)))
+    matrix = _homography(court_corners, ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)))
     if matrix is None:
         return None
     return CourtGeometry(homography=matrix)
+
+
+def build_court_geometry_from_payload(court: Mapping[str, Any] | None) -> CourtGeometry | None:
+    if not isinstance(court, Mapping):
+        return None
+    return build_court_geometry(
+        homography=court.get("homography"),
+        court_info=court.get("court_info"),
+        grid_points=court.get("grid_points"),
+        corners=court.get("corners"),
+    )
 
 
 def normalize_court_point(
@@ -153,8 +171,22 @@ def normalize_court_point(
     *,
     court_info: Sequence[Any] | None = None,
     grid_points: Sequence[Any] | None = None,
+    homography: Sequence[Any] | None = None,
+    corners: Sequence[Any] | None = None,
 ) -> dict[str, float] | None:
-    geometry = build_court_geometry(court_info=court_info, grid_points=grid_points)
+    geometry = build_court_geometry(
+        court_info=court_info,
+        grid_points=grid_points,
+        homography=homography,
+        corners=corners,
+    )
+    if geometry is None:
+        return None
+    return geometry.normalize(point)
+
+
+def normalize_court_payload_point(point: Any, court: Mapping[str, Any] | None) -> dict[str, float] | None:
+    geometry = build_court_geometry_from_payload(court)
     if geometry is None:
         return None
     return geometry.normalize(point)
@@ -165,8 +197,22 @@ def locate_court_point(
     *,
     court_info: Sequence[Any] | None = None,
     grid_points: Sequence[Any] | None = None,
+    homography: Sequence[Any] | None = None,
+    corners: Sequence[Any] | None = None,
 ) -> dict[str, Any] | None:
-    geometry = build_court_geometry(court_info=court_info, grid_points=grid_points)
+    geometry = build_court_geometry(
+        court_info=court_info,
+        grid_points=grid_points,
+        homography=homography,
+        corners=corners,
+    )
+    if geometry is None:
+        return None
+    return geometry.locate(point)
+
+
+def locate_court_payload_point(point: Any, court: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    geometry = build_court_geometry_from_payload(court)
     if geometry is None:
         return None
     return geometry.locate(point)
@@ -225,12 +271,46 @@ def _corners_from_grid_points(grid_points: Sequence[Any] | None) -> tuple[tuple[
     return (top_left, top_right, bottom_right, bottom_left)
 
 
+def _corners_from_payload(corners: Sequence[Any] | None) -> tuple[tuple[float, float], ...] | None:
+    if not isinstance(corners, Sequence) or isinstance(corners, (str, bytes)) or len(corners) < 4:
+        return None
+    parsed = tuple(_point(point) for point in corners[:4])
+    if None in parsed:
+        return None
+    top_left, top_right, bottom_right, bottom_left = parsed
+    return (top_left, top_right, bottom_right, bottom_left)
+
+
 def _grid_column_count(point_count: int) -> int | None:
     if point_count >= 10 and point_count % 5 == 0:
         return 5
     if point_count >= 8 and point_count % 4 == 0:
         return 4
     return None
+
+
+def _homography_matrix(
+    value: Sequence[Any] | None,
+) -> tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]] | None:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)) or len(value) != 3:
+        return None
+    rows: list[tuple[float, float, float]] = []
+    for row in value:
+        if not isinstance(row, Sequence) or isinstance(row, (str, bytes)) or len(row) != 3:
+            return None
+        values = []
+        for item in row:
+            if isinstance(item, bool):
+                return None
+            try:
+                number = float(item)
+            except (TypeError, ValueError):
+                return None
+            if not math.isfinite(number):
+                return None
+            values.append(number)
+        rows.append((values[0], values[1], values[2]))
+    return (rows[0], rows[1], rows[2])
 
 
 def _point(value: Any) -> tuple[float, float] | None:

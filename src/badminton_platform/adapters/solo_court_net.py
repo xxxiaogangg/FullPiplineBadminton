@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import importlib.machinery
 import importlib.util
+import json
+import math
 import os
 import sys
 from contextlib import contextmanager
@@ -10,11 +13,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
+from badminton_platform.adapters.haoge_court_zones import build_court_geometry
 from badminton_platform.contracts import FrameObservation, Provenance
 
 
 METHOD_ID = "solo_court_net_v0"
 DEFAULT_SCORE_THRESHOLD = 0.7
+DEFAULT_REFERENCE_FRAME_COUNT = 10
+OUTLIER_MIN_DETECTIONS = 3
+OUTLIER_MIN_THRESHOLD_PX = 25.0
+OUTLIER_THRESHOLD_SCALE = 3.0
 SOLO_SCORE_THRESHOLD_NAME = "BADMINTON_PLATFORM_SOLO_SCORE_THRESHOLD"
 
 
@@ -47,11 +55,16 @@ def run_solo_court_net(
     rallies: list[Any] | None = None,
 ) -> SoloCourtNetResult:
     cfg = _config(config)
-    sample_frames = sample_frames_for_detection(observations, video_info, rallies, cfg["sample_offsets_frames"])
+    sample_frames = (
+        sample_first_n_frames(video_info, cfg["reference_frame_count"])
+        if cfg["reference_strategy"] == "first_n"
+        else sample_frames_for_detection(observations, video_info, rallies, cfg["sample_offsets_frames"])
+    )
     summary_base: dict[str, Any] = {
         "court_detector": METHOD_ID,
         "court_detector_source": METHOD_ID,
         "court_detector_sample_frames": sample_frames,
+        "court_detector_reference_strategy": cfg["reference_strategy"],
         "court_detector_count": 0,
     }
     if not observations:
@@ -76,19 +89,47 @@ def run_solo_court_net(
     if not detections:
         raise RuntimeError(f"Solo court/net detector did not return court/net for sampled frames: {sample_frames}")
 
-    selected = _select_detection(detections)
-    court = _court_payload(selected, video_path, cfg, [detection.frame_index for detection in detections])
+    selected, consensus_detections, rejected_frames, rejection_threshold = _select_reference_detection(detections, cfg)
+    success_frames = [detection.frame_index for detection in detections]
+    consensus_rms_px = _consensus_rms_px(selected, consensus_detections)
+    confidence = _reference_confidence(len(consensus_detections), len(sample_frames), consensus_rms_px)
+    court = _court_payload(
+        selected,
+        video_path,
+        cfg,
+        sample_frames=sample_frames,
+        success_frames=success_frames,
+        detection_count=len(detections),
+        consensus_detection_count=len(consensus_detections),
+        rejected_frames=rejected_frames,
+        rejection_threshold=rejection_threshold,
+        consensus_rms_px=consensus_rms_px,
+        confidence=confidence,
+    )
     updated = [observation.model_copy(update={"court": dict(court)}) for observation in observations]
     summary = {
         **summary_base,
         "court_detector_status": "ok",
         "court_detector_count": len(updated),
         "court_detector_frame": selected.frame_index,
-        "court_detector_success_frames": [detection.frame_index for detection in detections],
+        "court_detector_success_frames": success_frames,
         "court_detector_device": detectors.device,
         "court_detector_detection_count": len(detections),
+        "court_detector_consensus_detection_count": len(consensus_detections),
+        "court_detector_rejected_frames": rejected_frames,
+        "court_detector_rejection_threshold": rejection_threshold,
+        "court_detector_confidence": court["confidence"],
+        "court_detector_homography_confidence": court["homography_confidence"],
+        "court_detector_court_reference_id": court["court_reference_id"],
+        "court_detector_consensus_rms_px": consensus_rms_px,
     }
     return SoloCourtNetResult(observations=updated, summary=summary)
+
+
+def sample_first_n_frames(video_info: dict[str, Any], frame_count: int = DEFAULT_REFERENCE_FRAME_COUNT) -> list[int]:
+    available = _optional_non_negative_int(video_info.get("frame_count"))
+    count = min(frame_count, available) if available is not None else frame_count
+    return list(range(max(0, count)))
 
 
 def sample_frames_for_detection(
@@ -118,10 +159,12 @@ def sample_frames_for_detection(
 
 def _config(config: dict[str, Any] | None) -> dict[str, Any]:
     raw = dict(config or {})
-    solo_root = _path(raw.get("solo_root", "../CodeStore/SoloShuttlePose"))
-    weights_dir = _path(raw.get("weights_dir", solo_root / "src" / "models" / "weights"))
+    solo_root = _path(raw.get("solo_root", "third_party/solo_shuttle_pose"))
+    weights_dir = _path(raw.get("weights_dir", "models/solo_shuttle_pose"))
     device = _device(raw.get("device", "auto"))
     score_threshold = _score_threshold(raw.get("score_threshold", DEFAULT_SCORE_THRESHOLD))
+    reference_strategy = _reference_strategy(raw.get("reference_strategy", "sample_offsets"))
+    reference_frame_count = _reference_frame_count(raw.get("reference_frame_count", DEFAULT_REFERENCE_FRAME_COUNT))
     sample_offsets = _sample_offsets(raw.get("sample_offsets_frames", [0]))
     sample_video_path = raw.get("sample_video_path")
     sample_frame_indices = raw.get("sample_frame_indices")
@@ -130,6 +173,8 @@ def _config(config: dict[str, Any] | None) -> dict[str, Any]:
         "weights_dir": weights_dir,
         "device": device,
         "score_threshold": score_threshold,
+        "reference_strategy": reference_strategy,
+        "reference_frame_count": reference_frame_count,
         "sample_offsets_frames": sample_offsets,
         "sample_video_path": _path(sample_video_path) if sample_video_path not in (None, "") else None,
         "sample_frame_indices": _sample_frame_indices(sample_frame_indices),
@@ -345,12 +390,111 @@ def _select_detection(detections: list[SoloCourtNetDetection]) -> SoloCourtNetDe
     )
 
 
+def _select_reference_detection(
+    detections: list[SoloCourtNetDetection],
+    config: dict[str, Any],
+) -> tuple[SoloCourtNetDetection, list[SoloCourtNetDetection], list[int], float | None]:
+    if config["reference_strategy"] != "first_n":
+        return _select_detection(detections), detections, [], None
+    kept, rejected_frames, threshold = _filter_outlier_detections(detections)
+    return _consensus_detection(kept), kept, rejected_frames, threshold
+
+
+def _filter_outlier_detections(
+    detections: list[SoloCourtNetDetection],
+) -> tuple[list[SoloCourtNetDetection], list[int], float | None]:
+    if len(detections) < OUTLIER_MIN_DETECTIONS:
+        return detections, [], None
+    reference = _median_detection(detections)
+    rms_rows = [(detection, _rms_distance(reference, detection)) for detection in detections]
+    finite = [rms for _, rms in rms_rows if math.isfinite(rms)]
+    if not finite:
+        return detections, [], None
+    threshold = round(max(OUTLIER_MIN_THRESHOLD_PX, _median(finite) * OUTLIER_THRESHOLD_SCALE), 3)
+    kept = [detection for detection, rms in rms_rows if rms <= threshold]
+    rejected_frames = [detection.frame_index for detection, rms in rms_rows if rms > threshold]
+    return kept or detections, rejected_frames if kept else [], threshold
+
+
+def _consensus_detection(detections: list[SoloCourtNetDetection]) -> SoloCourtNetDetection:
+    if len(detections) == 1:
+        return detections[0]
+    return SoloCourtNetDetection(
+        frame_index=detections[0].frame_index,
+        court_info=_mean_points([detection.court_info for detection in detections]),
+        net_info=_mean_points([detection.net_info for detection in detections]),
+        image_shape=detections[0].image_shape,
+    )
+
+
+def _median_detection(detections: list[SoloCourtNetDetection]) -> SoloCourtNetDetection:
+    if len(detections) == 1:
+        return detections[0]
+    return SoloCourtNetDetection(
+        frame_index=detections[0].frame_index,
+        court_info=_median_points([detection.court_info for detection in detections]),
+        net_info=_median_points([detection.net_info for detection in detections]),
+        image_shape=detections[0].image_shape,
+    )
+
+
+def _mean_points(groups: list[list[list[float]]]) -> list[list[float]]:
+    point_count = len(groups[0])
+    return [
+        [
+            sum(points[index][axis] for points in groups) / len(groups)
+            for axis in range(2)
+        ]
+        for index in range(point_count)
+    ]
+
+
+def _median_points(groups: list[list[list[float]]]) -> list[list[float]]:
+    point_count = len(groups[0])
+    return [
+        [
+            _median([points[index][axis] for points in groups])
+            for axis in range(2)
+        ]
+        for index in range(point_count)
+    ]
+
+
+def _median(values: list[float]) -> float:
+    ordered = sorted(values)
+    midpoint = len(ordered) // 2
+    if len(ordered) % 2 == 1:
+        return float(ordered[midpoint])
+    return float((ordered[midpoint - 1] + ordered[midpoint]) / 2)
+
+
 def _mean_squared_distance(left: SoloCourtNetDetection, right: SoloCourtNetDetection) -> float:
     left_values = _flatten_points([*left.court_info, *left.net_info])
     right_values = _flatten_points([*right.court_info, *right.net_info])
     if len(left_values) != len(right_values) or not left_values:
         return float("inf")
     return sum((a - b) ** 2 for a, b in zip(left_values, right_values)) / len(left_values)
+
+
+def _rms_distance(left: SoloCourtNetDetection, right: SoloCourtNetDetection) -> float:
+    distance = _mean_squared_distance(left, right)
+    return math.sqrt(distance) if math.isfinite(distance) else float("inf")
+
+
+def _consensus_rms_px(consensus: SoloCourtNetDetection, detections: list[SoloCourtNetDetection]) -> float:
+    distances = [_mean_squared_distance(consensus, detection) for detection in detections]
+    finite = [distance for distance in distances if math.isfinite(distance)]
+    if not finite:
+        return float("inf")
+    return round(math.sqrt(sum(finite) / len(finite)), 3)
+
+
+def _reference_confidence(success_count: int, sample_count: int, rms_px: float) -> float:
+    if sample_count <= 0 or success_count <= 0 or not math.isfinite(rms_px):
+        return 0.0
+    success_ratio = success_count / sample_count
+    consistency = 1.0 / (1.0 + rms_px / 50.0)
+    return round(_clamp01(success_ratio * consistency), 3)
 
 
 def _flatten_points(points: list[list[float]]) -> list[float]:
@@ -361,8 +505,19 @@ def _court_payload(
     detection: SoloCourtNetDetection,
     video_path: Path | str,
     config: dict[str, Any],
+    *,
+    sample_frames: list[int],
     success_frames: list[int],
+    detection_count: int,
+    consensus_detection_count: int,
+    rejected_frames: list[int],
+    rejection_threshold: float | None,
+    consensus_rms_px: float,
+    confidence: float,
 ) -> dict[str, Any]:
+    homography = _homography(detection.court_info)
+    homography_confidence = confidence if homography else 0.0
+    court_reference_id = _court_reference_id(detection.court_info, detection.net_info, homography)
     provenance = Provenance(
         producer="solo_court_net_adapter",
         method_id=METHOD_ID,
@@ -372,8 +527,16 @@ def _court_payload(
             "weights_dir": str(config["weights_dir"]),
             "device": config["device"],
             "score_threshold": config["score_threshold"],
+            "reference_strategy": config["reference_strategy"],
+            "reference_frame_count": config["reference_frame_count"],
             "sample_offsets_frames": list(config["sample_offsets_frames"]),
+            "sample_frames": sample_frames,
             "success_frames": success_frames,
+            "detection_count": detection_count,
+            "consensus_detection_count": consensus_detection_count,
+            "rejected_frames": rejected_frames,
+            "rejection_threshold": rejection_threshold,
+            "consensus_rms_px": consensus_rms_px,
         },
     )
     return {
@@ -381,12 +544,53 @@ def _court_payload(
         "source": METHOD_ID,
         "method": METHOD_ID,
         "frame": detection.frame_index,
+        "court_reference_id": court_reference_id,
+        "reference_strategy": config["reference_strategy"],
+        "sample_frames": sample_frames,
+        "success_frames": success_frames,
+        "detection_count": detection_count,
+        "consensus_detection_count": consensus_detection_count,
+        "rejected_frames": rejected_frames,
+        "rejection_threshold": rejection_threshold,
+        "consensus_rms_px": consensus_rms_px,
+        "confidence": confidence,
+        "homography": homography,
+        "homography_confidence": homography_confidence,
         "court_info": detection.court_info,
         "net_info": detection.net_info,
         "grid_points": _grid_points(detection.court_info),
         "image_shape": detection.image_shape,
         "provenance": provenance.model_dump(mode="json"),
     }
+
+
+def _homography(court_info: list[list[float]]) -> list[list[float]] | None:
+    geometry = build_court_geometry(court_info=court_info)
+    if geometry is None:
+        return None
+    return [[float(value) for value in row] for row in geometry.homography]
+
+
+def _court_reference_id(
+    court_info: list[list[float]],
+    net_info: list[list[float]],
+    homography: list[list[float]] | None,
+) -> str:
+    data = {
+        "court_info": _rounded_points(court_info),
+        "net_info": _rounded_points(net_info),
+        "homography": _rounded_matrix(homography or []),
+    }
+    encoded = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return f"court_ref_{hashlib.sha1(encoded).hexdigest()[:12]}"
+
+
+def _rounded_points(points: list[list[float]]) -> list[list[float]]:
+    return [[round(float(value), 6) for value in point[:2]] for point in points]
+
+
+def _rounded_matrix(rows: list[list[float]]) -> list[list[float]]:
+    return [[round(float(value), 9) for value in row] for row in rows]
 
 
 def _points(value: Any, key: str, *, expected_count: int) -> list[list[float]]:
@@ -467,6 +671,20 @@ def _score_threshold(value: Any) -> float:
     return float(value)
 
 
+def _reference_strategy(value: Any) -> str:
+    if value in (None, "", "sample_offsets"):
+        return "sample_offsets"
+    if value == "first_n":
+        return "first_n"
+    raise ValueError("solo_court_net.reference_strategy must be one of: sample_offsets, first_n")
+
+
+def _reference_frame_count(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError("solo_court_net.reference_frame_count must be a positive integer")
+    return int(value)
+
+
 def _sample_offsets(value: Any) -> list[int]:
     if not isinstance(value, list):
         raise ValueError("solo_court_net.sample_offsets_frames must be a list of integers")
@@ -500,6 +718,10 @@ def _optional_non_negative_int(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return None
     return int(value)
+
+
+def _clamp01(value: float) -> float:
+    return max(0.0, min(1.0, value))
 
 
 def _detector_device(court_detector: Any, configured: str) -> str:

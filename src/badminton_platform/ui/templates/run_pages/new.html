@@ -4,18 +4,22 @@
 <section class="section-head">
   <div>
     <h1>New Run</h1>
-    <p class="muted">Synchronous fake pipeline launcher.</p>
+    <p class="muted">Synchronous TrackNetV3 demo launcher.</p>
   </div>
 </section>
 
 <form class="form" action="/runs" method="post">
   <label>
     <span>Video path</span>
-    <input name="video_path" type="text" required placeholder="data/raw/match_001.mp4">
+    <input name="video_path" type="text" required value="tests/fixtures/media/real_rallies/rally_01_evt_def580_to_evt_ec447c.mp4">
   </label>
   <label>
     <span>Config path</span>
-    <input name="config_path" type="text" placeholder="configs/pipelines/default.yaml">
+    <input name="config_path" type="text" value="configs/pipelines/demo_bwf_10.yaml">
+  </label>
+  <label>
+    <span>Annotation path</span>
+    <input name="annotation_path" type="text" value="demo_assets/annotations/bwf_asy_hanyue_2025_china_masters.json">
   </label>
   <label>
     <span>Runs dir</span>
@@ -24,4 +28,3 @@
   <button class="button" type="submit">Run</button>
 </form>
 {% endblock %}
-

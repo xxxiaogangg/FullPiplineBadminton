@@ -41,11 +41,21 @@ def test_solo_reference_json_populates_observation_court(tmp_path):
     assert result.summary["court_reference_status"] == "ok"
     assert result.summary["court_reference_count"] == 2
     assert result.summary["court_reference_source"] == "solo_reference_v0"
+    assert result.summary["court_reference_confidence"] == 1.0
+    assert result.summary["court_reference_homography_confidence"] == 1.0
+    assert result.summary["court_reference_id"].startswith("court_ref_")
     for observation in result.observations:
         assert observation.court is not None
         assert observation.court["schema"] == "solo_reference_v0"
         assert observation.court["source"] == "solo_reference_v0"
         assert observation.court["frame"] == 42
+        assert observation.court["court_reference_id"] == result.summary["court_reference_id"]
+        assert observation.court["reference_strategy"] == "reference_file"
+        assert observation.court["sample_frames"] == [42]
+        assert observation.court["success_frames"] == [42]
+        assert observation.court["confidence"] == 1.0
+        assert len(observation.court["homography"]) == 3
+        assert observation.court["homography_confidence"] == 1.0
         assert observation.court["court_info"][0] == [100.0, 100.0]
         assert observation.court["net_info"][-1] == [1130.0, 360.0]
         assert observation.court["image_shape"] == [720, 1280]

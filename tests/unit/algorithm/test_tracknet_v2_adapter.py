@@ -46,6 +46,59 @@ def test_decode_heatmap_below_threshold_is_not_visible():
     assert detection.confidence == pytest.approx(0.49)
 
 
+def test_decode_heatmap_exports_top_k_candidates_with_nms_and_statistics():
+    heatmap = np.zeros((5, 5), dtype=np.float32)
+    heatmap[1, 1] = 0.9
+    heatmap[1, 2] = 0.85
+    heatmap[3, 4] = 0.7
+    heatmap[4, 0] = 0.6
+
+    detection = decode_heatmap(
+        heatmap,
+        frame_size=(500, 250),
+        input_size=(5, 5),
+        threshold=0.5,
+        top_k=3,
+        nms_radius=1,
+    )
+
+    assert detection.visible is True
+    assert detection.confidence == pytest.approx(0.9)
+    assert detection.peak == pytest.approx(0.9)
+    assert detection.second_peak == pytest.approx(0.85)
+    assert detection.entropy is not None
+    assert detection.candidates is not None
+    assert [candidate["heatmap_xy"] for candidate in detection.candidates] == [[1, 1], [4, 3], [0, 4]]
+    assert detection.candidates[0]["xy"] == [150.0, 75.0]
+
+
+def test_frame_observation_preserves_tracknet_candidate_payload(tmp_path):
+    clip = TrackNetClip(file=tmp_path / "clip.mp4", start_frame=10, end_frame=10, fps=25.0, metadata={})
+    detection = TrackNetDetection(
+        visible=True,
+        x=12.0,
+        y=34.0,
+        confidence=0.8,
+        candidates=[{"rank": 1, "xy": [12.0, 34.0], "x": 12.0, "y": 34.0, "confidence": 0.8}],
+        peak=0.8,
+        second_peak=0.4,
+        entropy=1.2,
+    )
+
+    observation = make_frame_observation(
+        clip=clip,
+        local_frame=0,
+        detection=detection,
+        provenance=Provenance(producer="test"),
+    )
+
+    assert observation.shuttle["xy"] == [12.0, 34.0]
+    assert observation.shuttle["candidates"][0]["rank"] == 1
+    assert observation.shuttle["peak"] == 0.8
+    assert observation.shuttle["second_peak"] == 0.4
+    assert observation.shuttle["entropy"] == 1.2
+
+
 def test_clip_manifest_loader_and_observation_use_global_frame_index(tmp_path):
     manifest = tmp_path / "metadata.json"
     manifest.write_text(
@@ -108,6 +161,7 @@ def test_tracknet_run_clip_stops_at_manifest_end_frame_without_global_seek(tmp_p
     assert cap.read_count == 4
     assert cap.seek_calls == []
     assert [observation.frame_index for observation in observations] == [50, 51, 52]
+    assert all(observation.shuttle["image_shape"] == [4, 4] for observation in observations)
     assert skipped_tail == 1
     assert cap.released is True
 

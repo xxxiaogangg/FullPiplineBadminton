@@ -12,6 +12,7 @@ from badminton_platform.fake_pipeline import _pipeline_config
 
 DET_MODEL = "yolox_l_8x8_300e_coco"
 POSE_MODEL = "rtmpose-l_8xb256-420e_coco-256x192"
+DEFAULT_MAX_INSTANCES = 6
 
 
 @dataclass(frozen=True)
@@ -39,7 +40,7 @@ def run_rtmpose_coco17(config: dict[str, Any]) -> PoseProbeResult:
     det_weights = _optional_path(pose_config.get("det_weights"))
     pose2d_weights = _optional_path(pose_config.get("pose2d_weights"))
     bbox_thr = float(pose_config.get("bbox_thr", 0.3))
-    max_instances = int(pose_config.get("max_instances", 2))
+    max_instances = int(pose_config.get("max_instances", DEFAULT_MAX_INSTANCES))
     if bbox_thr < 0 or bbox_thr > 1:
         raise ValueError("rtmpose_coco17.bbox_thr must be between 0 and 1")
     if max_instances <= 0:
@@ -224,12 +225,13 @@ def _estimate_instances(
         return []
     pose_samples = inference_topdown(pose_model, frame, boxes[:, :4], bbox_format="xyxy")
     rows: list[dict[str, Any]] = []
-    for box, sample in zip(boxes, pose_samples):
+    for candidate_index, (box, sample) in enumerate(zip(boxes, pose_samples)):
         pred = sample.pred_instances.cpu().numpy()
         keypoints = pred.keypoints[0]
         scores = pred.keypoint_scores[0]
         rows.append(
             {
+                "candidate_id": f"person_{candidate_index}",
                 "bbox": [float(value) for value in box[:4].tolist()],
                 "bbox_score": float(box[4]),
                 "keypoints": keypoints.astype(float).tolist(),
@@ -243,20 +245,19 @@ def _estimate_instances(
 def _assign_top_bottom_roles(instances: list[dict[str, Any]], frame_shape: tuple[int, int]) -> list[dict[str, Any]]:
     if not instances:
         return []
-    ordered = sorted(instances, key=lambda item: (item["bbox"][1] + item["bbox"][3]) / 2.0)
-    if len(ordered) == 1:
-        center_y = (ordered[0]["bbox"][1] + ordered[0]["bbox"][3]) / 2.0
-        ordered[0]["role"] = "top" if center_y < frame_shape[0] / 2.0 else "bottom"
-        ordered[0]["role_confidence"] = 0.5
-        return ordered
-    ordered[0]["role"] = "top"
-    ordered[0]["role_confidence"] = 1.0
-    ordered[-1]["role"] = "bottom"
-    ordered[-1]["role_confidence"] = 1.0
-    for item in ordered[1:-1]:
-        item["role"] = "middle"
-        item["role_confidence"] = 0.0
-    return ordered
+    frame_height = max(float(frame_shape[0]), 1.0)
+    midline_y = frame_height / 2.0
+    assigned: list[dict[str, Any]] = []
+    for index, instance in enumerate(instances):
+        row = dict(instance)
+        bbox = row.get("bbox", [0.0, 0.0, 0.0, 0.0])
+        center_y = (float(bbox[1]) + float(bbox[3])) / 2.0
+        row.setdefault("candidate_id", f"person_{index}")
+        row["role"] = "top" if center_y < midline_y else "bottom"
+        row["role_confidence"] = _clamp01(0.5 + 0.5 * abs(center_y - midline_y) / midline_y)
+        row["role_assignment"] = "image_half_candidate"
+        assigned.append(row)
+    return assigned
 
 
 def _pose_instances(observation: FrameObservation) -> list[dict[str, Any]]:

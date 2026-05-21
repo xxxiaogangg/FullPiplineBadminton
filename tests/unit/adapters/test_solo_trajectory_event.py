@@ -119,7 +119,36 @@ def test_boundary_gap_reentry_starts_new_segment_without_interpolation():
     assert "xy" not in shuttles[2]
     assert shuttles[4]["trajectory_segment_id"] == 2
     assert shuttles[4]["segment_break_reason"] == "edge_offscreen_gap"
+    assert shuttles[4]["metadata"]["trajectory_segment_id"] == 2
+    assert shuttles[4]["metadata"]["segment_break_reason"] == "edge_offscreen_gap"
     assert shuttles[5]["trajectory_segment_id"] == 2
+
+
+def test_right_boundary_gap_reentry_uses_image_shape_for_new_segment():
+    observations = [
+        _observation(0, 80, x=180, width=200, height=120),
+        _observation(1, 76, x=196, width=200, height=120),
+        _observation(2, None, visible=False, width=200, height=120),
+        _observation(3, None, visible=False, width=200, height=120),
+        _observation(4, 74, x=194, width=200, height=120),
+        _observation(5, 70, x=178, width=200, height=120),
+    ]
+
+    result = run_solo_trajectory_event(
+        observations,
+        {
+            "edge_margin_px": 10.0,
+            "max_edge_gap_frames": 4,
+            "max_interpolation_gap_frames": 3,
+        },
+    )
+
+    shuttles = _shuttles_by_frame(result.observations)
+    assert shuttles[1]["near_boundary"] is True
+    assert shuttles[2]["visible"] is False
+    assert shuttles[2]["offscreen_gap"] is True
+    assert shuttles[4]["trajectory_segment_id"] == 2
+    assert shuttles[4]["segment_break_reason"] == "edge_offscreen_gap"
 
 
 def test_internal_short_gap_still_interpolates_within_segment():
@@ -264,6 +293,90 @@ def test_hit_detection_does_not_cross_edge_segment_break():
     assert _shuttles_by_frame(result.observations)[3]["trajectory_segment_id"] == 2
 
 
+def test_speed_gate_removes_high_confidence_spike_and_keeps_reason_after_interpolation():
+    observations = [
+        _observation(0, 50, x=300, confidence=0.95),
+        _observation(1, 50, x=420, confidence=0.99),
+        _observation(2, 50, x=320, confidence=0.95),
+        _observation(3, 50, x=330, confidence=0.95),
+        _observation(4, 50, x=340, confidence=0.95),
+    ]
+
+    result = run_solo_trajectory_event(
+        observations,
+        {
+            "max_outlier_jump_px": 500.0,
+            "max_single_frame_speed_px": 80.0,
+            "max_acceleration_px": 1000.0,
+            "max_interpolation_gap_frames": 2,
+        },
+    )
+
+    shuttles = _shuttles_by_frame(result.observations)
+    assert shuttles[1]["visible"] is True
+    assert shuttles[1]["xy"] == pytest.approx([310.0, 50.0])
+    assert shuttles[1]["filter_reason"] == "speed_gate"
+    assert shuttles[1]["metadata"]["filter_reason"] == "speed_gate"
+    assert shuttles[1]["metadata"]["trajectory_segment_id"] == shuttles[1]["trajectory_segment_id"]
+    assert result.observations[1].features["solo_trajectory_event"]["filter_reason"] == "speed_gate"
+    assert result.observations[1].features["solo_trajectory_event"]["interpolated"] is True
+    assert result.summary["denoised_shuttle_filter_reasons"] == {"speed_gate": 1}
+
+
+def test_acceleration_gate_removes_high_confidence_kink_below_speed_limit():
+    observations = [
+        _observation(0, 50, x=0, confidence=0.95),
+        _observation(1, 50, x=70, confidence=0.99),
+        _observation(2, 50, x=100, confidence=0.95),
+        _observation(3, 50, x=130, confidence=0.95),
+        _observation(4, 50, x=160, confidence=0.95),
+    ]
+
+    result = run_solo_trajectory_event(
+        observations,
+        {
+            "max_outlier_jump_px": 500.0,
+            "max_single_frame_speed_px": 200.0,
+            "max_acceleration_px": 30.0,
+            "max_interpolation_gap_frames": 2,
+        },
+    )
+
+    shuttles = _shuttles_by_frame(result.observations)
+    assert shuttles[1]["visible"] is True
+    assert shuttles[1]["xy"] == pytest.approx([50.0, 50.0])
+    assert shuttles[1]["filter_reason"] == "acceleration_gate"
+    assert result.observations[1].features["solo_trajectory_event"]["filter_reason"] == "acceleration_gate"
+    assert result.summary["denoised_shuttle_filter_reasons"] == {"acceleration_gate": 1}
+
+
+def test_optional_association_runs_before_denoise_and_keeps_summary():
+    observations = [
+        _observation(0, 100, x=100),
+        _observation(1, 500, x=500, candidates=[
+            {"rank": 1, "visible": True, "xy": [500, 500], "confidence": 0.99},
+            {"rank": 2, "visible": True, "xy": [110, 102], "confidence": 0.72},
+        ]),
+        _observation(2, 104, x=120),
+        _observation(3, 106, x=130),
+        _observation(4, 108, x=140),
+    ]
+
+    result = run_solo_trajectory_event(
+        observations,
+        {
+            "association": {
+                "enabled": True,
+                "max_speed_px_per_frame": 80.0,
+                "max_acceleration_px": 120.0,
+            }
+        },
+    )
+
+    assert result.observations[1].features["shuttle_association"]["selected_candidate_rank"] == 2
+    assert result.summary["trajectory_association"]["secondary_candidate_count"] == 1
+
+
 def _observation(
     frame_index: int,
     y: float | None,
@@ -273,16 +386,20 @@ def _observation(
     timestamp_s: float | None = None,
     width: int | None = None,
     height: int | None = None,
+    confidence: float = 0.9,
+    candidates: list[dict] | None = None,
 ) -> FrameObservation:
-    shuttle = {"visible": visible, "confidence": 0.9}
+    shuttle = {"visible": visible, "confidence": confidence}
     if visible and y is not None:
         shuttle["xy"] = [float(x), float(y)]
+    if candidates is not None:
+        shuttle["candidates"] = candidates
     if width is not None and height is not None:
         shuttle["image_shape"] = [height, width]
     return FrameObservation(
         frame_index=frame_index,
         timestamp_s=timestamp_s if timestamp_s is not None else frame_index / 25,
-        confidence=0.9,
+        confidence=confidence,
         provenance=PROVENANCE,
         shuttle=shuttle,
     )

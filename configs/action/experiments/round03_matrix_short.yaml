@@ -1,0 +1,16 @@
+split: holdout_v1
+schedule: short
+metric: macro_f1
+candidates:
+  - round03_pose_only
+  - round03_pose_traj
+  - round03_pose_traj_court_lite
+defaults:
+  epochs: 8
+  batch_size: 16
+  lr: 0.0005
+  weight_decay: 0.0001
+  clip_len: 30
+  hidden_dim: 192
+  seed: 13
+notes: "Round03 trajectory feature mask ablation matrix for BST-lite."
