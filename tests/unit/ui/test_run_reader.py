@@ -866,6 +866,7 @@ def test_shot_feed_exposes_raw_topk_and_action_diagnostics(tmp_path: Path) -> No
                     {"label": "正手杀球", "confidence": 0.04},
                 ],
                 "metadata": {
+                    "eval": {"gold_major": "挑球", "gold_minor": "正手挑球"},
                     "diagnostics": {
                         "valid_pose_frames": 7,
                         "total_pose_frames": 9,
@@ -885,6 +886,8 @@ def test_shot_feed_exposes_raw_topk_and_action_diagnostics(tmp_path: Path) -> No
 
     assert shot["technique"] == "推挑球"
     assert shot["algorithm_label"] == "正手推球"
+    assert shot["gold_action"] == "正手挑球 / 挑球"
+    assert shot["gold_action_24"] == "正手推挑球"
     assert shot["topk_summary"] == "正手推球 81% / 反手推球 12% / 正手杀球 4%"
     assert shot["diagnostics_summary"] == "帧 7/9 · pose 75% · margin 0.69 · entropy 0.88 · raw_pixel"
     assert distribution["lift"]["count"] == 1

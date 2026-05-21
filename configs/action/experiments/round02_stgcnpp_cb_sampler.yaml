@@ -1,0 +1,30 @@
+candidate: stgcnpp_cb_sampler
+model_candidate: stgcnpp_coco17
+split: holdout_v1
+epochs: 8
+batch_size: 16
+lr: 0.0005
+weight_decay: 0.0001
+clip_len: 30
+hidden_dim: 192
+seed: 11
+sampler:
+  enabled: true
+  type: class_balanced
+  power: 0.65
+  max_weight: 25.0
+  num_samples_multiplier: 1.0
+loss:
+  type: ce
+  label_smoothing: 0.02
+early_stop:
+  enabled: true
+  min_epoch: 3
+  collapse_ratio: 0.85
+  macro_f1: 0.04
+track_classes:
+  - 反手封网
+  - 反手扑球
+  - 反手杀球
+  - 正手封网
+  - 反手抽球

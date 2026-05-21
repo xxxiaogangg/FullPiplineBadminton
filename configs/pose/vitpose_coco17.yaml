@@ -1,0 +1,10 @@
+adapter: vitpose_coco17
+schema: coco17
+sport_hps_root: /home/gang/gang_study/Python_code_manage/Badmintion/SportHPS/GVHMR
+checkpoint: models/vitpose/vitpose-h-multi-coco.pth
+source_checkpoint: /home/gang/gang_study/Python_code_manage/Badmintion/SportHPS/GVHMR/inputs/checkpoints/vitpose/vitpose-h-multi-coco.pth
+model: ViTPose_huge_coco_256x192
+device: cuda
+img_ds: 0.5
+batch_size: 16
+flip_test: true

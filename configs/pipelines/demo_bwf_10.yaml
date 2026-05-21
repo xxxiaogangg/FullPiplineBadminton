@@ -11,11 +11,11 @@ pipeline:
   pose_temporal_smoother: temporal_ema_v0
   court_detector: solo_court_net_v0
   trajectory_event_detector: solo_trajectory_v0
-  action_recognizer: ctrgcn_coco17_v1
+  action_recognizer: action_24class_v1
   clip_manifest: tests/fixtures/media/real_rallies/metadata.json
   player_role_map:
-    安洗莹: top
-    韩悦: bottom
+    安洗莹: bottom
+    韩悦: top
   solo_court_net:
     solo_root: third_party/solo_shuttle_pose
     weights_dir: models/solo_shuttle_pose
@@ -84,3 +84,11 @@ pipeline:
     label_map: configs/action/ctrgcn_coco17/label_map_minor_group24.txt
     device: auto
     top_k: 5
+  action_24class:
+    checkpoint: models/experiments/action_24class_scale/20260520_round04_hit12_full/models_long/models/round03_pose_traj/best.pt
+    label_map: configs/action/ctrgcn_coco17/label_map_minor_group24.txt
+    device: auto
+    top_k: 5
+    coordinate_mode: normalized
+    clip_len: 30
+    hit_index: 15

@@ -1,0 +1,11 @@
+candidate: bst_lite
+split: holdout_v1
+epochs: 4
+batch_size: 12
+lr: 0.0008
+weight_decay: 0.0001
+clip_len: 30
+hidden_dim: 128
+seed: 7
+notes: "Light badminton stroke transformer with pose, shuttle trajectory, and court/player tokens."
+

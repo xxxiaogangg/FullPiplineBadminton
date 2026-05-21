@@ -1,5 +1,16 @@
 # Agent Operating Rules
 
+## Long-Run Preflight
+
+Before starting any long-running full training, full-dataset evaluation, or full-dataset generation job, the agent must first complete a documented preflight check.
+
+- Review local docs, prior reports, scripts, and available benchmark logs before launching the full job.
+- Estimate input scale, expected I/O volume, source and model resolutions, decode/resize cost, throughput, and wall-clock time.
+- Identify and propose practical optimizations before the full run, including cache reuse or creation, downsampling, sampled gates, non-overlap/stride choices, and parallel preprocessing when applicable.
+- Validate the chosen path with a small local benchmark or sampled gate when practical.
+- Do not launch the full long-running job until the preflight findings and optimization plan have been reported to the user.
+- These preflight requirements do not relax the logging and serialization rules below.
+
 ## Model Training Logging
 
 Any agent that starts model training or full-dataset evaluation must make progress observable.

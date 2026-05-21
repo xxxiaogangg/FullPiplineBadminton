@@ -82,6 +82,61 @@ def test_state_dict_accepts_common_checkpoint_wrappers():
     assert list(state_dict) == ["conv.weight"]
 
 
+def test_filter_excluded_videos_removes_matching_video_windows(tmp_path):
+    labels = (
+        TrackNetFrameLabel(0, True, 1.0, 2.0),
+        TrackNetFrameLabel(1, True, 2.0, 3.0),
+        TrackNetFrameLabel(2, True, 3.0, 4.0),
+    )
+    bad_video = tmp_path / "Test" / "match2" / "video" / "2_08_12.mp4"
+    good_video = tmp_path / "Test" / "match2" / "video" / "2_09_12.mp4"
+    windows = [
+        TrackNetWindow("Test", bad_video, tmp_path / "bad.csv", (0, 1, 2), labels),
+        TrackNetWindow("Test", good_video, tmp_path / "good.csv", (0, 1, 2), labels),
+        {"video_path": str(bad_video), "image_dir": tmp_path / "frames"},
+    ]
+
+    kept, removed = _SCRIPT_MODULE._filter_excluded_videos(windows, [bad_video])
+
+    assert removed == 2
+    assert kept == [windows[1]]
+
+
+def test_final_test_limit_defaults_to_full_when_gate_limit_is_set():
+    assert _SCRIPT_MODULE._limit_or_none(0) is None
+    assert _SCRIPT_MODULE._limit_or_none(None) is None
+    assert _SCRIPT_MODULE._limit_or_none(32) == 32
+
+
+@pytest.mark.skipif(torch is None, reason="requires PyTorch")
+def test_build_optimizer_uses_configured_param_group_lrs():
+    from badminton_platform.models.tracknet_v4_like import TrackNetV4Like
+
+    model = TrackNetV4Like()
+    optimizer = _SCRIPT_MODULE._build_optimizer(
+        torch,
+        model,
+        lr=1e-4,
+        base_lr=1e-6,
+        motion_lr=5e-6,
+        fusion_lr=1e-5,
+    )
+
+    assert sorted(group["lr"] for group in optimizer.param_groups) == [1e-6, 5e-6, 1e-5]
+
+
+@pytest.mark.skipif(torch is None, reason="requires PyTorch")
+def test_clamp_residual_gate_limits_gate_parameter():
+    from badminton_platform.models.tracknet_v4_like import TrackNetV4Like
+
+    model = TrackNetV4Like()
+    model.residual_gate.data.fill_(0.25)
+
+    _SCRIPT_MODULE._clamp_residual_gate(model, 0.01)
+
+    assert float(model.residual_gate.item()) == pytest.approx(0.01)
+
+
 @pytest.mark.skipif(torch is None, reason="requires PyTorch")
 def test_motion_auxiliary_loss_uses_logits_domain_when_available():
     targets = torch.zeros(1, 3, 4, 4)

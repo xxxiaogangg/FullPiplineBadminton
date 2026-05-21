@@ -303,6 +303,53 @@ def test_ctrgcn_action_adapter_reports_prediction_collapse(tmp_path, monkeypatch
     assert "action_warning" in result.summary
 
 
+def test_ctrgcn_action_adapter_can_apply_trajectory_fusion_rerank(tmp_path, monkeypatch):
+    label_map = tmp_path / "labels.txt"
+    label_map.write_text("正手搓放网前球 0\n正手推挑球 1\n", encoding="utf-8")
+    config_path = tmp_path / "ctrgcn.py"
+    checkpoint = tmp_path / "model.pth"
+    config_path.write_text("# config\n", encoding="utf-8")
+    checkpoint.write_bytes(b"checkpoint")
+    _install_fake_ctrgcn_runtime(monkeypatch, np.asarray([0.55, 0.45], dtype=np.float32), {})
+    shot = _shot("shot_0001", 10, 12, "An")
+    shot.summary["landing_proxy"] = {
+        "status": "ok",
+        "confidence": 0.8,
+        "court": {"x": 0.5, "y": 0.1},
+        "zone": {"depth": "back", "lane": "center", "half": "top", "zone_label": "top_back"},
+    }
+    observations = [_pose_observation(frame, "top") for frame in range(10, 13)]
+    for index, observation in enumerate(observations):
+        observation.shuttle = {
+            "visible": True,
+            "xy": [120.0 + index * 20.0, 130.0 + index * 20.0],
+            "confidence": 0.9,
+            "image_shape": [720, 1280],
+        }
+
+    result = run_ctrgcn_coco17(
+        {
+            "pipeline": {
+                "player_role_map": {"An": "top"},
+                "ctrgcn_coco17": {
+                    "config": str(config_path),
+                    "checkpoint": str(checkpoint),
+                    "label_map": str(label_map),
+                    "device": "cpu",
+                    "trajectory_fusion": {"enabled": True, "allow_style_top1_change": True},
+                },
+            }
+        },
+        observations,
+        [shot],
+    )
+
+    action = result.actions[0]
+    assert action.top_k[0].label == "正手推挑球"
+    assert action.metadata["trajectory_fusion"]["changed_top1"] is True
+    assert action.provenance.config["trajectory_fusion"]["enabled"] is True
+
+
 def _install_fake_ctrgcn_runtime(monkeypatch, scores: np.ndarray, calls: dict[str, object]) -> None:
     class FakeCuda:
         @staticmethod

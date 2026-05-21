@@ -247,8 +247,9 @@ def test_runs_pages_and_status(tmp_path: Path) -> None:
     assert "吊球" in detail_response.text
     assert "聚合 吊球" in detail_response.text
     assert "24类 drop" in detail_response.text
+    assert "识别详情" in detail_response.text
     assert "drop 60%" in detail_response.text
-    assert "标注 overhead_clear / clear" in detail_response.text
+    assert "<dt>标注</dt><dd>overhead_clear / clear</dd>" in detail_response.text
     assert 'id="settings-toggle"' in detail_response.text
     assert 'id="settings-popover"' in detail_response.text
     assert 'class="settings-status-grid"' in detail_response.text

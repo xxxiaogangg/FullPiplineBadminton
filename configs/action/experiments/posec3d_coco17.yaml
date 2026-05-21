@@ -1,0 +1,11 @@
+candidate: posec3d_coco17
+split: holdout_v1
+epochs: 3
+batch_size: 12
+lr: 0.0008
+weight_decay: 0.0001
+clip_len: 30
+hidden_dim: 128
+seed: 7
+notes: "PoseC3D-lite coordinate volume path; replace with full heatmap volume when GPU/data budget allows."
+

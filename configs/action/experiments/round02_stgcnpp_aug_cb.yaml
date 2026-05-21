@@ -1,0 +1,39 @@
+candidate: stgcnpp_aug_cb
+model_candidate: stgcnpp_coco17
+split: holdout_v1
+epochs: 8
+batch_size: 16
+lr: 0.0005
+weight_decay: 0.0001
+clip_len: 30
+hidden_dim: 192
+seed: 11
+sampler:
+  enabled: true
+  type: class_balanced
+  power: 0.55
+  max_weight: 20.0
+  num_samples_multiplier: 1.0
+loss:
+  type: class_balanced_ce
+  effective_num_beta: 0.999
+  max_class_weight: 10.0
+  label_smoothing: 0.04
+augmentation:
+  enabled: true
+  xy_jitter_std: 0.012
+  scale_std: 0.035
+  translate_std: 0.015
+  joint_dropout: 0.025
+  time_mask_prob: 0.015
+early_stop:
+  enabled: true
+  min_epoch: 3
+  collapse_ratio: 0.85
+  macro_f1: 0.04
+track_classes:
+  - 反手封网
+  - 反手扑球
+  - 反手杀球
+  - 正手封网
+  - 反手抽球

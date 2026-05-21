@@ -7,6 +7,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from badminton_platform.action.trajectory_fusion import (
+    TrajectoryFusionConfig,
+    build_trajectory_contexts,
+    fuse_action_row,
+)
 from badminton_platform.contracts import ActionCandidate, ActionPrediction, FrameObservation, Provenance, ShotRecord
 from badminton_platform.fake_pipeline import _pipeline_config
 
@@ -45,6 +50,8 @@ def run_ctrgcn_coco17(
     if top_k <= 0:
         raise ValueError("ctrgcn_coco17.top_k must be positive")
     coordinate_mode = _coordinate_mode(action_config)
+    trajectory_fusion = TrajectoryFusionConfig.from_dict(action_config.get("trajectory_fusion"))
+    trajectory_contexts = build_trajectory_contexts(shots)
 
     observations_by_frame = {observation.frame_index: observation for observation in observations}
     prepared: list[tuple[ShotRecord, str, PoseSequence]] = []
@@ -89,6 +96,52 @@ def run_ctrgcn_coco17(
         score_vector = _score_vector(scores, labels)
         candidates = _top_candidates(score_vector, labels, top_k)
         diagnostics = _action_diagnostics(shot, pose_sequence, score_vector, top_k, len(candidates))
+        fusion_diagnostics = None
+        if trajectory_fusion.enabled:
+            fused_payload, fusion_diagnostics = fuse_action_row(
+                {
+                    "shot_id": shot.shot_id,
+                    "status": "ok",
+                    "confidence": candidates[0].confidence if candidates else 0.0,
+                    "top_k": [candidate.model_dump() for candidate in candidates],
+                    "metadata": {},
+                },
+                shot,
+                observations_by_frame,
+                trajectory_fusion,
+                context=trajectory_contexts.get(shot.shot_id),
+            )
+            candidates = [
+                ActionCandidate(label=str(candidate["label"]), confidence=float(candidate["confidence"]))
+                for candidate in fused_payload.get("top_k", [])
+            ]
+            diagnostics["trajectory_fusion"] = fusion_diagnostics
+        provenance_config = {
+            "config": str(_required(action_config, "config")),
+            "label_map": str(_required(action_config, "label_map")),
+            "device": device,
+            "top_k": top_k,
+            "coordinate_mode": coordinate_mode,
+        }
+        if trajectory_fusion.enabled:
+            provenance_config["trajectory_fusion"] = {
+                "enabled": True,
+                "trajectory_weight": trajectory_fusion.trajectory_weight,
+                "top_k": trajectory_fusion.top_k,
+            }
+        metadata = {
+            "hitter_role": role,
+            "valid_pose_frames": pose_sequence.valid_frames,
+            "total_pose_frames": len(pose_sequence.pose_results),
+            "diagnostics": diagnostics,
+            "eval": {
+                "gold_major": shot.summary.get("major"),
+                "gold_minor": shot.summary.get("minor"),
+                "gold_hand": shot.summary.get("hand"),
+            },
+        }
+        if fusion_diagnostics is not None:
+            metadata["trajectory_fusion"] = fusion_diagnostics
         actions.append(
             ActionPrediction(
                 shot_id=shot.shot_id,
@@ -98,26 +151,10 @@ def run_ctrgcn_coco17(
                     producer="ctrgcn_coco17_action_adapter",
                     method_id="ctrgcn_coco17_v1",
                     source=str(_required(action_config, "checkpoint")),
-                    config={
-                        "config": str(_required(action_config, "config")),
-                        "label_map": str(_required(action_config, "label_map")),
-                        "device": device,
-                        "top_k": top_k,
-                        "coordinate_mode": coordinate_mode,
-                    },
+                    config=provenance_config,
                 ),
                 top_k=candidates,
-                metadata={
-                    "hitter_role": role,
-                    "valid_pose_frames": pose_sequence.valid_frames,
-                    "total_pose_frames": len(pose_sequence.pose_results),
-                    "diagnostics": diagnostics,
-                    "eval": {
-                        "gold_major": shot.summary.get("major"),
-                        "gold_minor": shot.summary.get("minor"),
-                        "gold_hand": shot.summary.get("hand"),
-                    },
-                },
+                metadata=metadata,
             )
         )
 

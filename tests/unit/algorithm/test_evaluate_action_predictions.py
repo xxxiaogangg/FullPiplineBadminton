@@ -193,6 +193,60 @@ def test_evaluate_action_rows_accepts_in_memory_actions_and_topk_alias():
     assert report["top1_label_distribution"] == {"正手推挑球": 1}
 
 
+def test_evaluate_action_predictions_can_write_trajectory_fused_actions(tmp_path):
+    module = _load_script_module()
+    annotation = tmp_path / "video.mp4.json"
+    annotation.write_text(
+        json.dumps(
+            {"events": [{"event_id": "evt_1", "type": "SHOT", "details": {"minor": "正手挑球"}}]},
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    run_dir = tmp_path / "run"
+    (run_dir / "shots").mkdir(parents=True)
+    (run_dir / "observations").mkdir(parents=True)
+    (run_dir / "video_manifest.json").write_text(
+        json.dumps({"provenance": {"source": str(annotation)}}),
+        encoding="utf-8",
+    )
+    shot = {
+        **_shot("shot_0001", "evt_1", "wrong_summary"),
+        "rally_id": "rally_0001",
+        "start_frame": 10,
+        "hit_frame": 11,
+        "end_frame": 12,
+        "hitter": {"role": "top"},
+        "summary": {
+            "landing_proxy": {
+                "status": "ok",
+                "confidence": 0.8,
+                "court": {"x": 0.5, "y": 0.1},
+                "zone": {"depth": "back", "lane": "center", "half": "top", "zone_label": "top_back"},
+            }
+        },
+    }
+    _write_jsonl(run_dir / "shots" / "shot_records.jsonl", [shot])
+    _write_jsonl(
+        run_dir / "shots" / "action_predictions.jsonl",
+        [_action("shot_0001", [("正手搓放网前球", 0.55), ("正手推挑球", 0.45)])],
+    )
+    _write_jsonl(
+        run_dir / "observations" / "frame_observations.jsonl",
+        [_observation(frame, 120.0 + frame, 130.0 + frame) for frame in range(10, 13)],
+    )
+
+    report = module.evaluate_action_predictions(
+        run_dir,
+        label_remap={"正手挑球": "正手推挑球"},
+        trajectory_fusion={"enabled": True, "allow_style_top1_change": True},
+    )
+
+    assert report["top1_accuracy"] == 1.0
+    assert report["trajectory_fusion"]["changed_top1_count"] == 1
+    assert Path(report["actions_jsonl"]).exists()
+
+
 def _write_jsonl(path: Path, rows: list[dict]) -> None:
     path.write_text("\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n", encoding="utf-8")
 
@@ -211,4 +265,30 @@ def _action(shot_id: str, labels: list[tuple[str, float]], *, status: str = "ok"
         "shot_id": shot_id,
         "status": status,
         "top_k": [{"label": label, "confidence": confidence} for label, confidence in labels],
+    }
+
+
+def _observation(frame_index: int, shuttle_x: float, shuttle_y: float) -> dict:
+    return {
+        "frame_index": frame_index,
+        "timestamp_s": frame_index / 30.0,
+        "shuttle": {
+            "visible": True,
+            "xy": [shuttle_x, shuttle_y],
+            "confidence": 0.9,
+            "image_shape": [720, 1280],
+        },
+        "features": {
+            "pose_coco17": {
+                "image_shape": [720, 1280],
+                "instances": [
+                    {
+                        "role": "top",
+                        "bbox": [100.0, 100.0, 160.0, 220.0],
+                        "keypoints": [[120.0, 120.0]] * 17,
+                        "scores": [0.9] * 17,
+                    }
+                ],
+            }
+        },
     }

@@ -522,14 +522,18 @@ def _make_action_predictions(
     recognizer = pipeline.get("action_recognizer")
     if recognizer in (None, "", "bwf_annotation_gold_v1"):
         return _make_actions(rallies, shots), dict(DEFAULT_ACTION_SUMMARY)
-    if recognizer != "ctrgcn_coco17_v1":
+    if recognizer == "ctrgcn_coco17_v1":
+        from badminton_platform.adapters.ctrgcn_coco17 import run_ctrgcn_coco17
+
+        result = run_ctrgcn_coco17(config, observations, shots)
+    elif recognizer == "action_24class_v1":
+        from badminton_platform.adapters.action_24class import run_action_24class
+
+        result = run_action_24class(config, observations, shots)
+    else:
         raise ValueError(f"unsupported pipeline.action_recognizer: {recognizer}")
-
-    from badminton_platform.adapters.ctrgcn_coco17 import run_ctrgcn_coco17
-
-    result = run_ctrgcn_coco17(config, observations, shots)
     return result.actions, {
-        "action_recognizer": "ctrgcn_coco17_v1",
+        "action_recognizer": str(recognizer),
         "action_failed_count": result.failed_count,
         "action_device": result.device,
         **result.summary,

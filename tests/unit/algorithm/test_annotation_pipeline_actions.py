@@ -109,3 +109,30 @@ def test_make_action_predictions_exposes_ctrgcn_summary(monkeypatch):
     assert summary["action_recognizer"] == "ctrgcn_coco17_v1"
     assert summary["action_top1_collapse_warning"] is True
     assert summary["action_top1_dominant_label"] == "正手推挑球"
+
+
+def test_make_action_predictions_exposes_action_24class_summary(monkeypatch):
+    from badminton_platform.adapters import action_24class
+
+    class FakeResult:
+        actions = []
+        failed_count = 0
+        device = "cpu"
+        summary = {
+            "action_top1_count": 3,
+            "action_top1_dominant_label": "正手杀球",
+        }
+
+    monkeypatch.setattr(action_24class, "run_action_24class", lambda config, observations, shots: FakeResult())
+
+    actions, summary = _make_action_predictions(
+        {"pipeline": {"action_recognizer": "action_24class_v1"}},
+        [],
+        [],
+        [],
+    )
+
+    assert actions == []
+    assert summary["action_recognizer"] == "action_24class_v1"
+    assert summary["action_top1_count"] == 3
+    assert summary["action_top1_dominant_label"] == "正手杀球"

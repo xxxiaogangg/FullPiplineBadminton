@@ -16,6 +16,7 @@ def test_demo_pipeline_uses_repo_local_runtime_paths() -> None:
     assert pipeline["rally_limit"] == 10
     assert pipeline["clip_manifest"] == "tests/fixtures/media/real_rallies/metadata.json"
     assert pipeline["shuttle_tracker"] == "tracknet_v3"
+    assert pipeline["action_recognizer"] == "action_24class_v1"
     assert pipeline["tracknet_v3"]["model_source"] == "internal"
     assert pipeline["tracknet_v3"]["checkpoint"] == (
         "models/experiments/tracknet_full_20260519/v3/phase2_medium_20260519_232158/TrackNet_best.pt"
@@ -29,6 +30,11 @@ def test_demo_pipeline_uses_repo_local_runtime_paths() -> None:
     assert pipeline["solo_court_net"]["reference_frame_count"] == 10
     assert "sample_video_path" not in pipeline["solo_court_net"]
     assert "sample_frame_indices" not in pipeline["solo_court_net"]
+    assert pipeline["action_24class"]["checkpoint"] == (
+        "models/experiments/action_24class_scale/"
+        "20260520_round04_hit12_full/models_long/models/round03_pose_traj/best.pt"
+    )
+    assert pipeline["action_24class"]["label_map"] == "configs/action/ctrgcn_coco17/label_map_minor_group24.txt"
     assert pipeline["ctrgcn_coco17"]["mmaction2_path"] == "third_party/mmaction2"
 
     flattened = yaml.safe_dump(config, allow_unicode=True)
@@ -52,6 +58,7 @@ def test_demo_pipeline_non_weight_runtime_files_exist() -> None:
         "third_party/mmaction2/projects/ctrgcn/models/ctrgcn.py",
         pipeline["ctrgcn_coco17"]["config"],
         pipeline["ctrgcn_coco17"]["label_map"],
+        pipeline["action_24class"]["label_map"],
     ]
 
     for relative_path in expected_files:

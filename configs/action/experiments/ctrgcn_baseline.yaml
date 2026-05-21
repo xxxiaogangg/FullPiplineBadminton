@@ -1,0 +1,11 @@
+candidate: ctrgcn_baseline
+split: holdout_v1
+epochs: 3
+batch_size: 16
+lr: 0.001
+weight_decay: 0.0001
+clip_len: 30
+hidden_dim: 128
+seed: 7
+notes: "Local CTR-GCN-like reproduction baseline; current single-model route is not optimized further."
+

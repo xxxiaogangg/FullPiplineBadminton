@@ -6,6 +6,7 @@ import threading
 from bisect import bisect_left, bisect_right
 from collections import Counter, OrderedDict
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
 
@@ -31,6 +32,7 @@ ARTIFACTS = {
 
 ALLOWED_VIDEO_SUFFIXES = {".mp4", ".mov", ".avi", ".mkv"}
 REPO_ROOT = Path(__file__).resolve().parents[4]
+GROUP24_LABEL_REMAP_PATH = REPO_ROOT / "configs" / "action" / "ctrgcn_coco17" / "minor_label_remap_group24.json"
 DEFAULT_MEDIA_ROOTS = (
     REPO_ROOT,
     Path("/home/gang/gang_study/Data/Badminton_data"),
@@ -1929,6 +1931,7 @@ def _shot_feed(
                 "gold_major": _first_text(shot.get("gold_major")),
                 "gold_minor": _first_text(shot.get("gold_minor")),
                 "gold_action": _gold_action_summary(shot),
+                "gold_action_24": _gold_action_group24_summary(shot),
                 "timecode": _format_timecode(_to_float(shot.get("seek_time_s"))),
                 "hit_frame": hit_frame,
                 "speed": motion["speed_label"],
@@ -1954,6 +1957,23 @@ def _gold_action_summary(shot: dict[str, Any]) -> str:
     if minor and major and minor != major:
         return f"{minor} / {major}"
     return minor or major
+
+
+def _gold_action_group24_summary(shot: dict[str, Any]) -> str:
+    minor = _first_text(shot.get("gold_minor"))
+    if not minor:
+        return ""
+    mapped = _group24_label_remap().get(minor, minor)
+    return mapped if mapped != minor else ""
+
+
+@lru_cache(maxsize=1)
+def _group24_label_remap() -> dict[str, str]:
+    try:
+        payload = json.loads(GROUP24_LABEL_REMAP_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return {str(key): str(value) for key, value in payload.items()} if isinstance(payload, dict) else {}
 
 
 def _heatmap_points(
